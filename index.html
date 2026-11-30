@@ -830,6 +830,9 @@
     <div class="field-label">Пост на который комментируешь</div>
     <textarea id="comment-input" placeholder="Вставь текст чужого поста целиком..."></textarea>
 
+    <div class="field-label" style="margin-top:14px;">Ветка комментариев (необязательно)</div>
+    <textarea id="comment-thread-input" style="min-height:120px;" placeholder="Один комментарий или несколько по порядку, между комментариями пустая строка. Ответ будет на последний, остальные идут как контекст. Свои уже написанные начинай с «Я:»"></textarea>
+
     <button class="generate-btn" onclick="generate('comment')">Сгенерировать комментарии</button>
   </div>
 
@@ -1131,6 +1134,7 @@
 
     let lastMode = '';
     let lastInput = '';
+    let lastThread = '';
     let lastTone = '';
     let lastRubric = 'auto'; // рубрика последнего запуска «рубрикатора», нужна для «Ещё раз»
 
@@ -1164,7 +1168,8 @@
       lastTone = tone;
 
       if (mode === 'comment') {
-        await callCommentsAPI(input);
+        lastThread = document.getElementById('comment-thread-input').value.trim();
+        await callCommentsAPI(input, lastThread);
       } else {
         await callAPI(mode, input, tone);
       }
@@ -1173,7 +1178,7 @@
     async function regenerate() {
       if (lastInput) {
         if (lastMode === 'comment') {
-          await callCommentsAPI(lastInput);
+          await callCommentsAPI(lastInput, lastThread);
         } else if (lastMode === 'format') {
           await formatLinkedIn(lastInput);
         } else if (lastMode === 'newsquote') {
@@ -1234,7 +1239,7 @@
       }
     }
 
-    async function callCommentsAPI(postText) {
+    async function callCommentsAPI(postText, threadText) {
       showLoading(false);
       hideResult();
       hideCommentsResult();
@@ -1244,7 +1249,7 @@
         const response = await fetch('/api/comments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ postText })
+          body: JSON.stringify({ postText, threadText: threadText || '' })
         });
 
         const data = await readApi(response);

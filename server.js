@@ -445,9 +445,11 @@ const server = http.createServer(async (req, res) => {
     req.on('data', chunk => body += chunk);
     req.on('end', async () => {
       try {
-        const { postText } = JSON.parse(body);
+        const { postText, threadText } = JSON.parse(body);
+        const thread = String(threadText || '').trim().slice(0, 6000);
 
-        const detectedLang = detectLanguage(postText);
+        const langSource = thread ? (thread.split(/\n\s*\n/).filter(Boolean).pop() || postText) : postText;
+        const detectedLang = detectLanguage(langSource);
         const langInstruction = detectedLang === 'uk' ? 'Всі 7 коментарів пиши ВИКЛЮЧНО українською мовою.'
           : detectedLang === 'en' ? 'Write ALL 7 comments EXCLUSIVELY in English.'
           : 'Все 7 комментариев пиши ИСКЛЮЧИТЕЛЬНО на русском языке.';
@@ -462,8 +464,10 @@ const server = http.createServer(async (req, res) => {
           body: JSON.stringify({
             model: MODEL,
             max_tokens: 1200,
-            system: getCommentsSystemPrompt(),
-            messages: [{ role: 'user', content: `${langInstruction}\n\nВот пост:\n\n"${postText}"` }]
+            system: thread ? getThreadReplySystemPrompt() : getCommentsSystemPrompt(),
+            messages: [{ role: 'user', content: thread
+              ? `${langInstruction}\n\nПОСТ:\n\n"${postText}"\n\nВЕТКА КОММЕНТАРИЕВ ПОД ПОСТОМ (по порядку, последний комментарий в конце, на него и нужен ответ):\n\n${thread}`
+              : `${langInstruction}\n\nВот пост:\n\n"${postText}"` }]
           })
         });
 
@@ -1267,6 +1271,30 @@ function getCommentsSystemPrompt() {
 [Лучший] текст комментария
 
 Никаких пояснений до или после, никакой рекомендации в конце. Только эти 7 блоков.`;
+}
+
+// Вкладка «Коммент» с веткой: тот же набор из 7 стилей и те же правила, но это ответ на комментарий, а не комментарий к посту.
+// Промпт строится из getCommentsSystemPrompt подменой фраз, чтобы правки правил в одном месте попадали и сюда.
+const THREAD_SWAPS = [
+  ['определи язык исходного поста и пиши ВСЕ 7 комментариев', 'определи язык комментария, на который отвечаешь, и пиши ВСЕ 7 ответов'],
+  ['Тебе дают пост другого человека. Напиши 7 разных вариантов комментария к этому посту, каждый с своим углом.',
+   `Тебе дают пост и ветку комментариев под ним. Напиши 7 разных вариантов ОТВЕТА Дмитрия на ПОСЛЕДНИЙ комментарий ветки, каждый с своим углом.
+Весь контекст учитывай: пост, что писали раньше в ветке, кто с кем спорит, какая линия разговора. Не повторяй то, что уже сказано выше в ветке. Не пересказывай пост и комментарий.
+Блоки, которые начинаются с «Я:», это уже написанные Дмитрием комментарии, держи с ними одну линию и не противоречь. Остальные блоки написали другие люди, блоки разделены пустой строкой.
+Если последний комментарий адресован Дмитрию, отвечай по сути вопроса или возражения. Если он адресован другому участнику ветки, ответ Дмитрия должен быть уместен в этом разговоре.`],
+  ['аккуратно споришь с автором, указываешь на слабое место в логике', 'аккуратно споришь с комментатором, указываешь на слабое место в его логике'],
+  ['короткий вопрос автору который заставляет копнуть глубже', 'короткий встречный вопрос комментатору который заставляет копнуть глубже'],
+  ['ТИПЫ КОММЕНТАРИЕВ', 'ТИПЫ ОТВЕТОВ'],
+  ['ФОРМАТ ОТВЕТА СТРОГО ТАКОЙ:', 'ФОРМАТ ОТВЕТА СТРОГО ТАКОЙ (текст ответа Дмитрия на последний комментарий ветки):'],
+  ['Если пост слабый или банальный, не хвали его. Можно осторожно указать на нелогичность', 'Если комментарий слабый или банальный, не хвали его. Можно осторожно указать на нелогичность. Не благодари формально'],
+];
+function getThreadReplySystemPrompt() {
+  let p = getCommentsSystemPrompt();
+  for (const [from, to] of THREAD_SWAPS) {
+    if (!p.includes(from)) console.warn('comments thread: фраза для замены не найдена:', from.slice(0, 50));
+    p = p.split(from).join(to);
+  }
+  return p;
 }
 
 function buildUserPrompt(input, tone, mode) {
