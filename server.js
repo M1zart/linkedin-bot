@@ -19,6 +19,9 @@ const NOTION_SCHEDULE_DB_ID = process.env.NOTION_SCHEDULE_DB_ID || '9774b7e9-951
 const NOTION_SCHEDULE_DS_ID = process.env.NOTION_SCHEDULE_DS_ID || 'b818813e-8172-4dc4-8893-e5ea30c6a726';
 const ASK_BUTTON_URL = (process.env.ASK_BUTTON_URL || '').trim() || 'https://t.me/ask_skakunov_bot?start=post';
 const ASK_BUTTON_TEXT = (process.env.ASK_BUTTON_TEXT || '').trim() || 'Задать вопрос букмекеру';
+// Вторая кнопка под постом: выдача книги через бота. Показывается вместе с кнопкой вопроса, только если задан BOOK_BUTTON_URL
+const BOOK_BUTTON_URL = (process.env.BOOK_BUTTON_URL || "").trim();
+const BOOK_BUTTON_TEXT = (process.env.BOOK_BUTTON_TEXT || "").trim() || "Получить книгу";
 const SCHEDULER_INTERVAL_MS = Number(process.env.SCHEDULER_INTERVAL_MS) || 30 * 1000;
 // Пост, который просрочен больше чем на это время (сервер был недоступен), не публикуется сам: пользователь решает
 const SCHEDULE_STALE_MS = (Number(process.env.SCHEDULE_STALE_MINUTES) || 30) * 60 * 1000;
@@ -1945,7 +1948,9 @@ function channelLink(messageId) {
 
 // Inline-кнопка «Задать вопрос» под постом канала (только если включена галочкой)
 function askMarkup() {
-  return { inline_keyboard: [[{ text: ASK_BUTTON_TEXT, url: ASK_BUTTON_URL }]] };
+  const rows = [[{ text: ASK_BUTTON_TEXT, url: ASK_BUTTON_URL }]];
+  if (BOOK_BUTTON_URL) rows.push([{ text: BOOK_BUTTON_TEXT, url: BOOK_BUTTON_URL }]);
+  return { inline_keyboard: rows };
 }
 
 // Картинка для длинного поста: подпись к фото в Telegram не длиннее 1024 символов, поэтому картинку на 15 минут
