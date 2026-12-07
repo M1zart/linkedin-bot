@@ -864,11 +864,23 @@
       <option value="10">🗞 НОВОСТИ ИЗНУТРИ</option>
       <option value="11">🧩 ИЗ ПРАКТИКИ</option>
       <option value="12">🤖 AI В ОПЕРАЦИЯХ</option>
-      <option value="13">⚽ БОТ И ТОП МАТЧИ</option>
       <option value="14">🧰 ИНСТРУМЕНТЫ</option>
       <option value="15">😏 ВОСКРЕСНОЕ</option>
       <option value="16">🎙 100 ГОЛОСОВ iGAMING</option>
     </select>
+    <div style="display:flex;gap:8px;margin:-6px 0 12px;">
+      <button class="action-btn" type="button" style="flex:1" onclick="toggleCustomRubricForm()">+ Своя рубрика</button>
+      <button class="action-btn" type="button" id="custom-rubric-del" style="flex:1;display:none" onclick="deleteCustomRubric()">Удалить выбранную</button>
+    </div>
+    <div id="custom-rubric-form" style="display:none">
+      <div class="field-label">Название рубрики (эмодзи и слова)</div>
+      <input type="text" id="cr-label" maxlength="40" placeholder="Например: 🔥 СПОРНОЕ МНЕНИЕ" />
+      <div class="field-label">О чём посты этой рубрики (по этому бот узнает её)</div>
+      <textarea id="cr-desc" style="min-height:80px;" maxlength="300" placeholder="Например: острые позиции против общепринятого в индустрии, с аргументами на цифрах"></textarea>
+      <div class="field-label">Хэштег (если пусто, сделаю из названия)</div>
+      <input type="text" id="cr-tag" maxlength="40" placeholder="#спорное_мнение" />
+      <button class="generate-btn" type="button" onclick="saveCustomRubric()">Сохранить рубрику</button>
+    </div>
     </div>
 
     <div id="ready-th-block" style="display:none">
@@ -1558,12 +1570,70 @@
 
     // ===== RUBRIC FORMAT LOGIC =====
 
+    // Свои рубрики хранятся в приложении (localStorage) и уходят на сервер вместе с каждым запросом оформления.
+    // Номера у них вида c<время>, чтобы не пересекаться со стандартными 1..16.
+    const CUSTOM_RUBRICS_KEY = 'customRubrics';
+    function loadCustomRubrics() {
+      try { const v = JSON.parse(localStorage.getItem(CUSTOM_RUBRICS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+    }
+    function storeCustomRubrics(list) {
+      try { localStorage.setItem(CUSTOM_RUBRICS_KEY, JSON.stringify(list)); } catch {}
+    }
+    function makeHashtag(raw, fallbackLabel) {
+      const src = (raw || '').trim() || String(fallbackLabel || '').replace(/[^\p{L}\p{N}\s_]/gu, ' ');
+      const body = src.replace(/^#+/, '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}_\s]/gu, '').trim().replace(/\s+/g, '_');
+      return body ? '#' + body : '';
+    }
+    function renderCustomRubrics(selectedValue) {
+      const sel = document.getElementById('rubric-select');
+      [...sel.querySelectorAll('option[data-custom]')].forEach(o => o.remove());
+      loadCustomRubrics().forEach(r => {
+        const o = document.createElement('option');
+        o.value = r.id; o.textContent = r.label; o.dataset.custom = '1';
+        sel.appendChild(o);
+      });
+      document.getElementById('editor-rubric-select').innerHTML = sel.innerHTML;
+      if (selectedValue) sel.value = selectedValue;
+      updateCustomDelBtn();
+    }
+    function updateCustomDelBtn() {
+      const sel = document.getElementById('rubric-select');
+      document.getElementById('custom-rubric-del').style.display = String(sel.value).startsWith('c') ? '' : 'none';
+    }
+    function toggleCustomRubricForm() {
+      const f = document.getElementById('custom-rubric-form');
+      f.style.display = f.style.display === 'none' ? '' : 'none';
+    }
+    function saveCustomRubric() {
+      const label = document.getElementById('cr-label').value.trim();
+      const desc = document.getElementById('cr-desc').value.trim();
+      const hashtag = makeHashtag(document.getElementById('cr-tag').value, label);
+      if (!label || !desc || !hashtag) { showError('Нужны название, описание и хэштег'); return; }
+      const list = loadCustomRubrics();
+      if (list.length >= 10) { showError('Свои рубрики: максимум 10'); return; }
+      const id = 'c' + Date.now();
+      list.push({ id, label, desc, hashtag });
+      storeCustomRubrics(list);
+      ['cr-label', 'cr-desc', 'cr-tag'].forEach(i => { document.getElementById(i).value = ''; });
+      document.getElementById('custom-rubric-form').style.display = 'none';
+      hideError();
+      renderCustomRubrics(id);
+    }
+    function deleteCustomRubric() {
+      const id = document.getElementById('rubric-select').value;
+      if (!String(id).startsWith('c')) return;
+      storeCustomRubrics(loadCustomRubrics().filter(r => r.id !== id));
+      renderCustomRubrics('auto');
+    }
+    document.getElementById('rubric-select').addEventListener('change', updateCustomDelBtn);
+    renderCustomRubrics();
+
     const RUBRIC_HASHTAGS = {
       '1': '#механика_спортсбука', '2': '#провайдеры_контракты', '3': '#трейдинг_маржа',
       '4': '#запуск_geo', '5': '#казино_спортсбук', '6': '#crm_retention',
       '7': '#метрики_pnl', '8': '#люди_роли', '9': '#разбор_релизов',
       '10': '#новости_изнутри', '11': '#из_практики', '12': '#ai_операции',
-      '13': '#бот_матчи', '14': '#инструменты', '15': '#воскресное', '16': '#100_голосов'
+      '14': '#инструменты', '15': '#воскресное', '16': '#100_голосов'
     };
 
     // ===== ОБЛОЖКА: карточка в стиле игрового рейтинга =====
@@ -3509,7 +3579,8 @@
       if (rubricValue !== 'auto') {
         const option = [...document.getElementById('rubric-select').options].find(o => o.value === rubricValue);
         forcedLabel = option ? option.textContent : null;
-        forcedHashtag = RUBRIC_HASHTAGS[rubricValue] || null;
+        const custom = loadCustomRubrics().find(r => r.id === rubricValue);
+        forcedHashtag = custom ? custom.hashtag : (RUBRIC_HASHTAGS[rubricValue] || null);
       }
 
       lastMode = 'newsquote';
@@ -3532,7 +3603,7 @@
         const response = await fetch('/api/rubric-format', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ postText: input, forcedLabel, forcedHashtag })
+          body: JSON.stringify({ postText: input, forcedLabel, forcedHashtag, customRubrics: loadCustomRubrics() })
         });
 
         const data = await readApi(response);

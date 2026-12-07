@@ -550,7 +550,7 @@ const server = http.createServer(async (req, res) => {
     req.on('data', chunk => body += chunk);
     req.on('end', async () => {
       try {
-        const { postText, forcedLabel, forcedHashtag } = JSON.parse(body);
+        const { postText, forcedLabel, forcedHashtag, customRubrics } = JSON.parse(body);
 
         if (!postText || !postText.trim()) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -559,6 +559,15 @@ const server = http.createServer(async (req, res) => {
         }
 
         let systemPrompt = getRubricFormatSystemPrompt();
+        // Свои рубрики пользователя: добавляются в таблицу шага 1 и участвуют в автоопределении наравне со стандартными
+        const customList = (Array.isArray(customRubrics) ? customRubrics : []).slice(0, 10).map(r => ({
+          label: String(r && r.label || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+          desc: String(r && r.desc || '').replace(/\s+/g, ' ').trim().slice(0, 300),
+          hashtag: '#' + String(r && r.hashtag || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '').slice(0, 40)
+        })).filter(r => r.label && r.desc && r.hashtag.length > 1);
+        if (customList.length && !(forcedLabel && forcedHashtag)) {
+          systemPrompt += `\n\nДОПОЛНИТЕЛЬНЫЕ РУБРИКИ АВТОРА. Они стоят в таблице шага 1 наравне с остальными. Формат: визуальный лейбл, хэштег, о чем рубрика. Выбирай такую рубрику, если пост по смыслу подходит под ее описание точнее, чем под любую стандартную. Лейбл и хэштег бери символ в символ:\n` + customList.map((r, i) => `${100 + i} ${r.label} — ${r.hashtag} — о чем: ${r.desc}`).join('\n');
+        }
         if (forcedLabel && forcedHashtag) {
           systemPrompt += `\n\nВАЖНО, ПЕРЕКРЫВАЕТ ШАГ 1: пользователь уже выбрал рубрику вручную. Не пытайся определять рубрику самостоятельно, шаг 1 полностью пропускается. Используй ровно эти значения: визуальный лейбл "${forcedLabel}", хэштег "${forcedHashtag}". Дальше следуй шагу 2 как обычно.`;
           if (forcedHashtag === VOICE_HASHTAG) systemPrompt += `\n\nСТРОГИЙ РЕЖИМ ДЛЯ ЭТОЙ РУБРИКИ: это прямая речь героя. Не меняй ни одного слова, не переставляй, не удаляй и не добавляй слов, не правь абзацы и строки (в том числе строки в квадратных скобках). Разрешено только: лейбл рубрики сверху, жирные акценты **...** вокруг уже существующих фраз, хэштег и подпись.`;
@@ -1783,7 +1792,6 @@ function getRubricFormatSystemPrompt() {
 10 Комментарий новости — 🗞 НОВОСТИ ИЗНУТРИ — #новости_изнутри
 11 Личные наблюдения и кейсы — 🧩 ИЗ ПРАКТИКИ — #из_практики
 12 AI и автоматизация — 🤖 AI В ОПЕРАЦИЯХ — #ai_операции
-13 Бот и топ-матчи — ⚽ БОТ И ТОП МАТЧИ — #бот_матчи
 14 Инструменты и артефакты — 🧰 ИНСТРУМЕНТЫ — #инструменты
 
 Если пост это личное воскресное наблюдение без операционной темы, вместо рубрики 11 используй лейбл 😏 ВОСКРЕСНОЕ и хэштег #воскресное.
