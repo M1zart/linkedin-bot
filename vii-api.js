@@ -30,6 +30,9 @@ function createViiApi(deps) {
   const reserved = [];
   // Моменты фактических публикаций в канал, виденные этим процессом (любым путём: очередь, «сразу», /thought)
   const posted = [];
+  // Применённые планы переноса (planId -> результат): повторное применение того же плана не меняет очередь второй раз
+  const appliedPlans = new Map();
+  const APPLIED_TTL_MS = 30 * 60 * 1000;
 
   const rules = () => ({
     intervalMin: Number(d.env.VII_SLOT_INTERVAL_MIN) > 0 ? Number(d.env.VII_SLOT_INTERVAL_MIN) : 120,
@@ -44,6 +47,7 @@ function createViiApi(deps) {
     const t = now();
     for (const [k, v] of recent) if (t - v.at > RECENT_TTL_MS) recent.delete(k);
     for (let i = reserved.length - 1; i >= 0; i--) if (t - reserved[i].at > RESERVE_TTL_MS) reserved.splice(i, 1);
+    for (const [k, v] of appliedPlans) if (t - v.at > APPLIED_TTL_MS) appliedPlans.delete(k);
   }
 
   let propsOk = false;
@@ -177,6 +181,64 @@ function createViiApi(deps) {
 
   async function plan(body) { return { ok: true, ...(await planState(body || {})) }; }
 
+  // Применение плана переноса. Только то, что автор увидел и подтвердил: перед записью план считается заново, и если очередь
+  // с тех пор изменилась (другое время, новая запись, отмена), ничего не применяется. Повтор того же плана ничего не меняет.
+  async function planApply(body) {
+    const planId = String(body.planId || '');
+    if (!/^[0-9a-f]{16}$/.test(planId)) throw d.httpError(400, 'planId: идентификатор плана из предпросмотра');
+    const moves = Array.isArray(body.moves) ? body.moves : [];
+    if (!moves.length) throw d.httpError(400, 'Нет переносов для применения');
+    if (moves.length > 50) throw d.httpError(400, 'Слишком много переносов за раз');
+    const norm = moves.map(m => {
+      const from = Date.parse(m && m.from), to = Date.parse(m && m.to);
+      if (!m || !/^[0-9a-f-]{32,40}$/i.test(String(m.id || '')) || !Number.isFinite(from) || !Number.isFinite(to)) throw d.httpError(400, 'Некорректный перенос: нужны id, from и to');
+      if (new Set(moves.map(x => x.id)).size !== moves.length) throw d.httpError(400, 'Одна запись дважды в плане');
+      return { id: String(m.id), from, to };
+    });
+    return locked(async () => {
+      gc();
+      const prev = appliedPlans.get(planId);
+      if (prev) return { ok: true, duplicate: true, results: prev.results };
+      const rows = [];
+      for (const m of norm) {
+        let row;
+        try { row = await d.schedGet(m.id); } catch { throw d.httpError(404, 'Запись плана не найдена или очередь недоступна'); }
+        rows.push(row);
+      }
+      const view1 = (m, row) => ({ id: m.id, from: new Date(m.from).toISOString(), to: new Date(m.to).toISOString(), fromLocal: d.formatWarsaw(new Date(m.from).toISOString()), toLocal: d.formatWarsaw(new Date(m.to).toISOString()), kind: metaOf(row).kind || null });
+      // Уже применён (повтор после перезапуска или спустя время): все записи стоят на новых местах
+      if (rows.every((row, i) => row.status === 'scheduled' && Date.parse(row.publishAt) === norm[i].to)) {
+        return { ok: true, duplicate: true, results: norm.map((m, i) => view1(m, rows[i])) };
+      }
+      const fresh = await planState(body);
+      const key = m => `${m.id}|${m.from}|${m.to}`;
+      const freshKeys = new Set(fresh.moves.map(m => `${m.id}|${Date.parse(m.from)}|${Date.parse(m.to)}`));
+      const same = fresh.planId === planId && norm.length === fresh.moves.length && norm.every(m => freshKeys.has(key(m)));
+      if (!same) throw d.httpError(409, 'Очередь изменилась с момента предпросмотра. Ничего не перенесено: обнови план и подтверди заново.');
+      for (let i = 0; i < norm.length; i++) {
+        const row = rows[i], m = norm[i];
+        if (String(row.owner) !== String(d.ownerId())) throw d.httpError(403, 'Запись принадлежит не владельцу канала');
+        if (row.status !== 'scheduled' || Date.parse(row.publishAt) !== m.from) throw d.httpError(409, 'Запись уже изменилась. Ничего не перенесено: обнови план.');
+        if (d.schedInFlight.has(row.id)) throw d.httpError(409, 'Запись публикуется прямо сейчас. Ничего не перенесено: обнови план.');
+        if (!queuePlan.classify(row, { inFlight: d.schedInFlight }).movable) throw d.httpError(409, 'Эту запись автоматически переносить нельзя (ручное время, авторский материал или запись не из VII).');
+      }
+      const done = [];
+      try {
+        for (let i = 0; i < norm.length; i++) {
+          await d.schedUpdate(rows[i].id, { publishAt: new Date(norm[i].to).toISOString() });
+          done.push(i);
+          reserved.push({ ms: norm[i].to, at: now() });
+        }
+      } catch (e) {
+        for (const i of done) { try { await d.schedUpdate(rows[i].id, { publishAt: new Date(norm[i].from).toISOString() }); } catch { /* вернуть не вышло: покажется в плане как конфликт */ } }
+        throw d.httpError(502, 'Перенос не завершён, прежнее время возвращено: ' + (d.scrub ? d.scrub(e.message) : e.message));
+      }
+      const results = norm.map((m, i) => view1(m, rows[i]));
+      appliedPlans.set(planId, { at: now(), results });
+      return { ok: true, duplicate: false, results };
+    });
+  }
+
   async function slot(body) {
     const r = rules();
     const count = Math.min(Math.max(Number(body.count) || 1, 1), 3);
@@ -277,6 +339,7 @@ function createViiApi(deps) {
       'POST /api/vii/schedule': schedule,
       'POST /api/vii/slot': slot,
       'POST /api/vii/plan': plan,
+      'POST /api/vii/plan-apply': planApply,
       'GET /api/vii/queue': () => queue(),
       'POST /api/vii/queue-action': queueAction,
       'GET /api/vii/thought-usage': () => ({ ok: true, ...(typeof d.thoughtUsage === 'function' ? d.thoughtUsage() : {}) }),
@@ -300,7 +363,7 @@ function createViiApi(deps) {
   }
 
   // Для /thought в самом боте: те же постановка, окна и правка, без похода через HTTP
-  return { route, noteChannelPost, schedule, slot, plan, edit, ensureProps, busyTimes, rules, editModes: Object.keys(EDIT_MODES), _state: { inflight, recent, reserved, posted } };
+  return { route, noteChannelPost, schedule, slot, plan, planApply, edit, ensureProps, busyTimes, rules, editModes: Object.keys(EDIT_MODES), _state: { inflight, recent, reserved, posted } };
 }
 
 module.exports = { createViiApi };

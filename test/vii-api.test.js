@@ -380,3 +380,121 @@ test('D1 ручной перенос защищает запись: после �
     assert.strictEqual(JSON.parse(env.store.find(x => x.id === n2.id).viiMeta).auto, true);
   });
 });
+
+// ── Этап D2: применение плана переноса ──
+const planScene = () => {
+  const news = auto('news', new Date(NOW + 4 * 3600000).toISOString());          // 20:00 Варшава
+  const hand = wrow({ publishAt: new Date(NOW + 4.5 * 3600000).toISOString() });  // 20:30, Mini App
+  const author = wrow({ viiKey: 'k-author-aaaaaaaa', viiMeta: JSON.stringify({ kind: 'author', auto: false }), publishAt: new Date(NOW + 30 * 3600000).toISOString() });
+  return { news, hand, author, ...makeEnv({ store: [news, hand, author] }) };
+};
+const applyBody = p => ({ planId: p.planId, moves: p.moves.map(m => ({ id: m.id, from: m.from, to: m.to })) });
+
+test('D2 применение: двигает только то, что в плане; ручная и авторская записи остаются; ответ показывает старое и новое время', async () => {
+  const { news, hand, author, api, env } = planScene();
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    assert.strictEqual(p.moves.length, 1);
+    const r = await call('POST', '/api/vii/plan-apply', applyBody(p));
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.duplicate, false);
+    assert.strictEqual(r.json.results[0].from, p.moves[0].from);
+    assert.strictEqual(r.json.results[0].to, p.moves[0].to);
+    assert.strictEqual(env.store.find(x => x.id === news.id).publishAt, p.moves[0].to);
+    assert.strictEqual(env.store.find(x => x.id === hand.id).publishAt, new Date(NOW + 4.5 * 3600000).toISOString());
+    assert.strictEqual(env.store.find(x => x.id === author.id).publishAt, new Date(NOW + 30 * 3600000).toISOString());
+    const after = (await call('POST', '/api/vii/plan', {})).json;
+    assert.strictEqual(after.moves.length, 0, 'после применения конфликтов нет');
+  });
+});
+
+test('D2 применение: повтор того же плана ничего не меняет и не пишет в очередь второй раз', async () => {
+  const { api, env } = planScene();
+  let writes = 0;
+  const orig = env.store;
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    const first = await call('POST', '/api/vii/plan-apply', applyBody(p));
+    const snap = JSON.stringify(orig);
+    const second = await call('POST', '/api/vii/plan-apply', applyBody(p));
+    assert.strictEqual(second.status, 200);
+    assert.strictEqual(second.json.duplicate, true);
+    assert.deepStrictEqual(second.json.results, first.json.results);
+    assert.strictEqual(JSON.stringify(orig), snap);
+    // два одновременных подтверждения (двойной клик): ровно одно применяется
+    const sc = planScene();
+    await withServer(sc.api, async call2 => {
+      const p2 = (await call2('POST', '/api/vii/plan', {})).json;
+      const both = await Promise.all([call2('POST', '/api/vii/plan-apply', applyBody(p2)), call2('POST', '/api/vii/plan-apply', applyBody(p2))]);
+      assert.ok(both.every(x => x.status === 200));
+      assert.strictEqual(both.filter(x => x.json.duplicate).length, 1);
+      assert.strictEqual(sc.env.store.find(x => x.id === sc.news.id).publishAt, p2.moves[0].to);
+    });
+  });
+  void writes;
+});
+
+test('D2 применение: очередь изменилась между предпросмотром и подтверждением, ничего не применяется', async () => {
+  const { news, hand, api, env } = planScene();
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    // пока автор смотрел предпросмотр, в очереди появилась ещё одна ручная запись на целевое время
+    env.store.push(wrow({ publishAt: p.moves[0].to }));
+    const before = JSON.stringify(env.store);
+    const r = await call('POST', '/api/vii/plan-apply', applyBody(p));
+    assert.strictEqual(r.status, 409);
+    assert.match(r.json.error, /изменилась/);
+    assert.strictEqual(JSON.stringify(env.store), before);
+    assert.strictEqual(env.store.find(x => x.id === news.id).publishAt, new Date(NOW + 4 * 3600000).toISOString());
+    void hand;
+  });
+});
+
+test('D2 применение: нельзя подсунуть перенос защищённой записи или время, которого нет в плане', async () => {
+  const { news, hand, author, api, env } = planScene();
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    const before = JSON.stringify(env.store);
+    const forged = [
+      { planId: p.planId, moves: [{ id: hand.id, from: hand.publishAt, to: new Date(NOW + 9 * 3600000).toISOString() }] },
+      { planId: p.planId, moves: [{ id: author.id, from: author.publishAt, to: new Date(NOW + 40 * 3600000).toISOString() }] },
+      { planId: p.planId, moves: [{ id: news.id, from: news.publishAt, to: new Date(NOW + 9 * 3600000).toISOString() }] },
+      { planId: p.planId, moves: [] },
+      { planId: 'zzz', moves: p.moves },
+    ];
+    for (const b of forged) { const r = await call('POST', '/api/vii/plan-apply', b); assert.ok([400, 409].includes(r.status), JSON.stringify(b) + ' -> ' + r.status); }
+    assert.strictEqual(JSON.stringify(env.store), before);
+    assert.strictEqual((await call('POST', '/api/vii/plan-apply', applyBody(p), 'wrong')).status, 403);
+  });
+});
+
+test('D2 применение: запись уже публикуется или отменена, перенос не применяется', async () => {
+  const { news, api, env, deps } = planScene();
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    deps.schedInFlight.add(news.id);
+    assert.strictEqual((await call('POST', '/api/vii/plan-apply', applyBody(p))).status, 409);
+    deps.schedInFlight.delete(news.id);
+    env.store.find(x => x.id === news.id).status = 'cancelled';
+    assert.strictEqual((await call('POST', '/api/vii/plan-apply', applyBody(p))).status, 409);
+    assert.strictEqual(env.store.find(x => x.id === news.id).status, 'cancelled');
+  });
+});
+
+test('D2 применение: сбой записи на середине возвращает прежнее время всех записей', async () => {
+  const a = auto('news', new Date(NOW + 4 * 3600000).toISOString());
+  const b = auto('thought', new Date(NOW + 4.2 * 3600000).toISOString());
+  const hand = wrow({ publishAt: new Date(NOW + 4.4 * 3600000).toISOString() });
+  const { api, env, deps } = makeEnv({ store: [a, b, hand] });
+  await withServer(api, async call => {
+    const p = (await call('POST', '/api/vii/plan', {})).json;
+    assert.ok(p.moves.length >= 2);
+    const orig = deps.schedUpdate; let n = 0;
+    deps.schedUpdate = async (id, upd) => { if (upd.publishAt && ++n === 2) throw new Error('Notion 500'); return orig(id, upd); };
+    const before = env.store.map(x => x.publishAt);
+    const r = await call('POST', '/api/vii/plan-apply', applyBody(p));
+    assert.strictEqual(r.status, 502);
+    assert.match(r.json.error, /возвращено/);
+    assert.deepStrictEqual(env.store.map(x => x.publishAt), before);
+  });
+});
