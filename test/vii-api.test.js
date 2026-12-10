@@ -290,3 +290,26 @@ test('правка: плохой режим, пустой и слишком дл
     assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'fix' })).status, 503);
   });
 });
+
+test('черновик мысли (статус thought_draft) не занимает окон, не виден в очереди и не публикуется', async () => {
+  const draft = { id: '0123456789abcdef0123456789abcdef', text: 'Черновик мысли', publishAt: new Date(NOW + 3600000).toISOString(), status: 'thought_draft', owner: 111, link: null, error: '', askButton: false, imageUrl: null, viiKey: 'vii-thoughtdraft-abc', viiMeta: '{"kind":"thought","draft":true}', _born: 0 };
+  const { env, api } = makeEnv({ store: [draft] });
+  await withServer(api, async call => {
+    const q = await call('GET', '/api/vii/queue');
+    assert.strictEqual(q.status, 200);
+    assert.strictEqual(q.json.items.length, 0, 'черновик не показывается в очереди');
+    const s = await call('POST', '/api/vii/slot', { count: 1 });
+    const slotMs = Date.parse(s.json.slots[0].iso);
+    assert.ok(Math.abs(slotMs - Date.parse(draft.publishAt)) >= 0 && s.json.slots.length === 1);
+    // даже если у черновика случайно есть время, оно не блокирует окно: первое окно совпадает с окном без черновика
+    const clean = makeEnv();
+    await withServer(clean.api, async call2 => {
+      const s2 = await call2('POST', '/api/vii/slot', { count: 1 });
+      assert.strictEqual(s.json.slots[0].iso, s2.json.slots[0].iso);
+    });
+    const r = await call('POST', '/api/vii/queue-action', { id: '0123456789abcdef0123456789abcdef', action: 'publish' });
+    assert.strictEqual(r.status, 409, 'опубликовать или перенести черновик через очередь нельзя: он не в статусе scheduled');
+  });
+  assert.deepStrictEqual(env.published, [], 'планировщик Post Bot ничего не опубликовал');
+  assert.strictEqual(draft.status, 'thought_draft');
+});
