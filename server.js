@@ -55,17 +55,26 @@ const noYo = t => String(t || '').replace(/ё/g, 'е').replace(/Ё/g, 'Е')
 
 // Рубрика «100 голосов»: оформление не должно менять слова героя. Если после оформления текст без разметки
 // отличается от исходного, берём исходный и добавляем лейбл, хэштег и подпись кодом.
+const rubricsLib = require('./rubrics');
+// Справочник рубрик Telegram берётся из VII. Без VII_RUBRICS_URL и VII_RUBRICS_TOKEN бот работает со встроенным снимком, как раньше.
+const rubricCatalog = rubricsLib.createCatalog({
+  url: process.env.VII_RUBRICS_URL,
+  token: process.env.VII_RUBRICS_TOKEN,
+  cacheFile: process.env.VII_RUBRICS_CACHE_FILE,
+  log: (...a) => console.error(...a),
+});
 const VOICE_HASHTAG = '#100_голосов';
 const VOICE_LABEL = '🎙 100 ГОЛОСОВ iGAMING';
 const VOICE_SIGNATURE = '// D.S. //';
-function strictVoiceFormat(formatted, original, label) {
+function strictVoiceFormat(formatted, original, label, hashtag) {
   const lab = (label || VOICE_LABEL).trim();
   const plain = s => noYo(s).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
-  const service = new Set([lab, VOICE_HASHTAG, VOICE_SIGNATURE]);
+  const tag = hashtag || VOICE_HASHTAG;
+  const service = new Set([lab, tag, VOICE_SIGNATURE]);
   const body = String(formatted).split('\n').filter(l => !service.has(l.replace(/\*\*/g, '').trim())).join('\n');
   if (plain(body) === plain(original)) return formatted;
   console.error('rubric-format: оформление изменило слова героя, использую исходный текст');
-  return `${lab}\n\n${String(original).trim()}\n\n${VOICE_HASHTAG}\n\n\n${VOICE_SIGNATURE}`;
+  return `${lab}\n\n${String(original).trim()}\n\n${tag}\n\n\n${VOICE_SIGNATURE}`;
 }
 
 // Пост по новости из дайджеста: фактов во входе мало, и модель растягивает их выдумкой. Лечим причину: короткий пост только из фактов входа.
@@ -545,12 +554,26 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Справочник рубрик для списка выбора. Источник VII; при её недоступности последняя копия или встроенный снимок.
+  if (req.method === 'GET' && req.url.split('?')[0] === '/api/rubrics') {
+    try {
+      const c = await rubricCatalog.get();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ rubrics: c.items.map(r => ({ id: r.id, label: r.label, hashtag: r.hashtag, verbatim: r.verbatim })), source: c.source, stale: c.stale, rev: c.rev }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
+
   if (req.method === 'POST' && req.url === '/api/rubric-format') {
     let body = '';
     req.on('data', chunk => body += chunk);
     req.on('end', async () => {
       try {
-        const { postText, forcedLabel, forcedHashtag, customRubrics } = JSON.parse(body);
+        const parsedBody = JSON.parse(body);
+        const { postText } = parsedBody;
 
         if (!postText || !postText.trim()) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -558,19 +581,37 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        let systemPrompt = getRubricFormatSystemPrompt();
-        // Свои рубрики пользователя: добавляются в таблицу шага 1 и участвуют в автоопределении наравне со стандартными
-        const customList = (Array.isArray(customRubrics) ? customRubrics : []).slice(0, 10).map(r => ({
-          label: String(r && r.label || '').replace(/\s+/g, ' ').trim().slice(0, 40),
-          desc: String(r && r.desc || '').replace(/\s+/g, ' ').trim().slice(0, 300),
-          hashtag: '#' + String(r && r.hashtag || '').replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '').slice(0, 40)
-        })).filter(r => r.label && r.desc && r.hashtag.length > 1);
-        if (customList.length && !(forcedLabel && forcedHashtag)) {
-          systemPrompt += `\n\nДОПОЛНИТЕЛЬНЫЕ РУБРИКИ АВТОРА. Они стоят в таблице шага 1 наравне с остальными. Формат: визуальный лейбл, хэштег, о чем рубрика. Выбирай такую рубрику, если пост по смыслу подходит под ее описание точнее, чем под любую стандартную. Лейбл и хэштег бери символ в символ:\n` + customList.map((r, i) => `${100 + i} ${r.label} — ${r.hashtag} — о чем: ${r.desc}`).join('\n');
+        // Рубрика выбирается из справочника VII по идентификатору. Старые клиенты присылали готовые лейбл и хэштег: это ещё принимается.
+        const catalog = await rubricCatalog.get();
+        let forcedLabel = null;
+        let forcedHashtag = null;
+        let verbatim = false;
+        if (parsedBody.rubricId && parsedBody.rubricId !== 'auto') {
+          const picked = catalog.items.find(r => r.id === parsedBody.rubricId);
+          if (!picked) {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Этой рубрики нет в справочнике: она приостановлена или в архиве. Выбери другую или оформи без рубрики.' }));
+            return;
+          }
+          forcedLabel = picked.label;
+          forcedHashtag = picked.hashtag;
+          verbatim = picked.verbatim;
+        } else if (parsedBody.forcedLabel && parsedBody.forcedHashtag) {
+          forcedLabel = String(parsedBody.forcedLabel);
+          forcedHashtag = String(parsedBody.forcedHashtag);
+          verbatim = forcedHashtag === VOICE_HASHTAG;
         }
+        const autoItems = catalog.items.filter(r => !r.verbatim);
+        if (!forcedLabel && !autoItems.length) {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'В справочнике нет рубрик для автоопределения. Выбери рубрику вручную или публикуй без рубрики.' }));
+          return;
+        }
+
+        let systemPrompt = getRubricFormatSystemPrompt(catalog.items);
         if (forcedLabel && forcedHashtag) {
           systemPrompt += `\n\nВАЖНО, ПЕРЕКРЫВАЕТ ШАГ 1: пользователь уже выбрал рубрику вручную. Не пытайся определять рубрику самостоятельно, шаг 1 полностью пропускается. Используй ровно эти значения: визуальный лейбл "${forcedLabel}", хэштег "${forcedHashtag}". Дальше следуй шагу 2 как обычно.`;
-          if (forcedHashtag === VOICE_HASHTAG) systemPrompt += `\n\nСТРОГИЙ РЕЖИМ ДЛЯ ЭТОЙ РУБРИКИ: это прямая речь героя. Не меняй ни одного слова, не переставляй, не удаляй и не добавляй слов, не правь абзацы и строки (в том числе строки в квадратных скобках). Разрешено только: лейбл рубрики сверху, жирные акценты **...** вокруг уже существующих фраз, хэштег и подпись.`;
+          if (verbatim) systemPrompt += `\n\nСТРОГИЙ РЕЖИМ ДЛЯ ЭТОЙ РУБРИКИ: это прямая речь героя. Не меняй ни одного слова, не переставляй, не удаляй и не добавляй слов, не правь абзацы и строки (в том числе строки в квадратных скобках). Разрешено только: лейбл рубрики сверху, жирные акценты **...** вокруг уже существующих фраз, хэштег и подпись.`;
         }
 
         const response = await fetch('https://api.anthropic.com/v1/messages', {
@@ -609,7 +650,7 @@ const server = http.createServer(async (req, res) => {
         const text = data.content?.[0]?.text || postText;
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ text: forcedHashtag === VOICE_HASHTAG ? strictVoiceFormat(noYo(nameOutlets(text)), postText, forcedLabel) : noYo(nameOutlets(text)) }));
+        res.end(JSON.stringify({ text: verbatim ? strictVoiceFormat(noYo(nameOutlets(text)), postText, forcedLabel, forcedHashtag) : noYo(nameOutlets(text)) }));
 
       } catch (err) {
         console.error('rubric-format catch error:', err.message);
@@ -1774,30 +1815,14 @@ async function runTelegramCritic(postText) {
   }
 }
 
-function getRubricFormatSystemPrompt() {
+function getRubricFormatSystemPrompt(rubricItems) {
   return `Ты оформляешь готовый Telegram пост Дмитрия Скакунова для канала t.me/skakunov_igaming. Пост уже написан и одобрен по содержанию слово в слово. Твоя задача НЕ переписывать текст, а определить рубрику, оформить структуру, расставить акценты, добавить хэштег рубрики и подпись.
 
 ШАГ 1. ОПРЕДЕЛИ РУБРИКУ.
 Сопоставь содержание поста с одной из рубрик ниже по смыслу, не по формальным ключевым словам. Выбери только одну, самую точную. Формат строки: номер, название рубрики, визуальный лейбл, хэштег.
 
-1 Разбор механики — ⚙️ МЕХАНИКА СПОРТСБУКА — #механика_спортсбука
-2 Провайдеры и контракты — 🤝 ПРОВАЙДЕРЫ И КОНТРАКТЫ — #провайдеры_контракты
-3 Trading, risk, margin — 📊 ТРЕЙДИНГ И МАРЖА — #трейдинг_маржа
-4 Запуск и GEO — 🌍 ЗАПУСК И GEO — #запуск_geo
-5 Casino cross-sell — 🎰 КАЗИНО И СПОРТСБУК — #казино_спортсбук
-6 CRM, бонусы, retention — 🎯 CRM И RETENTION — #crm_retention
-7 KPI и метрики — 📈 МЕТРИКИ И P&L — #метрики_pnl
-9 Разбор чужих фич и релизов — 🔍 РАЗБОР РЕЛИЗОВ — #разбор_релизов
-10 Комментарий новости — 🗞 НОВОСТИ ИЗНУТРИ — #новости_изнутри
-11 Личные наблюдения и кейсы — 🧩 ИЗ ПРАКТИКИ — #из_практики
-12 AI и автоматизация — 🤖 AI В ОПЕРАЦИЯХ — #ai_операции
-14 Инструменты и артефакты — 🧰 ИНСТРУМЕНТЫ — #инструменты
-
-
-РАЗГРАНИЧЕНИЕ ПОГРАНИЧНЫХ СЛУЧАЕВ, часто путают рубрику 3 и рубрику 7:
-Рубрика 3 (Trading, risk, margin) — если пост в первую очередь разбирает саму механику маржи, hold%, GGR/NGR, коэффициентов, лимитов, liability как предмет анализа.
-Рубрика 7 (KPI и метрики) — если пост в первую очередь про управленческую ловушку в отчетности: метрика выглядит хорошо, а бизнес по факту слабеет, и это не видно сразу без сопоставления нескольких цифр.
-Если пост делает и то и то, приоритет у рубрики 3, если точка входа в текст это разбор конкретной механики или конкретных цифр маржи/hold, а не абстрактная управленческая ловушка.
+${rubricsLib.buildTable(rubricItems.filter(r => !r.verbatim))}
+${rubricsLib.buildHints(rubricItems.filter(r => !r.verbatim)).trimStart()}
 
 ШАГ 2. СОБЕРИ ПОСТ СТРОГО В ЭТОМ ПОРЯДКЕ, БЕЗ ПЕРЕПИСЫВАНИЯ ФОРМУЛИРОВОК ОРИГИНАЛА:
 

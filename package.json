@@ -4,7 +4,8 @@
   "description": "LinkedIn post generator mini app",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/rubrics.test.js"
   },
   "engines": {
     "node": ">=18"

@@ -852,33 +852,9 @@
     <div class="field-label">Рубрика</div>
     <select id="rubric-select">
       <option value="auto">Определить автоматически</option>
-      <option value="1">⚙️ МЕХАНИКА СПОРТСБУКА</option>
-      <option value="2">🤝 ПРОВАЙДЕРЫ И КОНТРАКТЫ</option>
-      <option value="3">📊 ТРЕЙДИНГ И МАРЖА</option>
-      <option value="4">🌍 ЗАПУСК И GEO</option>
-      <option value="5">🎰 КАЗИНО И СПОРТСБУК</option>
-      <option value="6">🎯 CRM И RETENTION</option>
-      <option value="7">📈 МЕТРИКИ И P&L</option>
-      <option value="9">🔍 РАЗБОР РЕЛИЗОВ</option>
-      <option value="10">🗞 НОВОСТИ ИЗНУТРИ</option>
-      <option value="11">🧩 ИЗ ПРАКТИКИ</option>
-      <option value="12">🤖 AI В ОПЕРАЦИЯХ</option>
-      <option value="14">🧰 ИНСТРУМЕНТЫ</option>
-      <option value="16">🎙 100 ГОЛОСОВ iGAMING</option>
     </select>
-    <div style="display:flex;gap:8px;margin:-6px 0 12px;">
-      <button class="action-btn" type="button" style="flex:1" onclick="toggleCustomRubricForm()">+ Своя рубрика</button>
-      <button class="action-btn" type="button" id="custom-rubric-del" style="flex:1;display:none" onclick="deleteCustomRubric()">Удалить выбранную</button>
-    </div>
-    <div id="custom-rubric-form" style="display:none">
-      <div class="field-label">Название рубрики (эмодзи и слова)</div>
-      <input type="text" id="cr-label" maxlength="40" placeholder="Например: 🔥 СПОРНОЕ МНЕНИЕ" />
-      <div class="field-label">О чём посты этой рубрики (по этому бот узнает её)</div>
-      <textarea id="cr-desc" style="min-height:80px;" maxlength="300" placeholder="Например: острые позиции против общепринятого в индустрии, с аргументами на цифрах"></textarea>
-      <div class="field-label">Хэштег (если пусто, сделаю из названия)</div>
-      <input type="text" id="cr-tag" maxlength="40" placeholder="#спорное_мнение" />
-      <button class="generate-btn" type="button" onclick="saveCustomRubric()">Сохранить рубрику</button>
-    </div>
+    <div id="rubric-source-note" style="font-size:12px;opacity:.7;margin:-6px 0 8px;"></div>
+    <div id="rubric-notice" style="display:none"></div>
     </div>
 
     <div id="ready-th-block" style="display:none">
@@ -1568,71 +1544,58 @@
 
     // ===== RUBRIC FORMAT LOGIC =====
 
-    // Свои рубрики хранятся в приложении (localStorage) и уходят на сервер вместе с каждым запросом оформления.
-    // Номера у них вида c<время>, чтобы не пересекаться со стандартными 1..16.
-    const CUSTOM_RUBRICS_KEY = 'customRubrics';
-    function loadCustomRubrics() {
-      try { const v = JSON.parse(localStorage.getItem(CUSTOM_RUBRICS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
-    }
-    function storeCustomRubrics(list) {
-      try { localStorage.setItem(CUSTOM_RUBRICS_KEY, JSON.stringify(list)); } catch {}
-    }
-    function makeHashtag(raw, fallbackLabel) {
-      const src = (raw || '').trim() || String(fallbackLabel || '').replace(/[^\p{L}\p{N}\s_]/gu, ' ');
-      const body = src.replace(/^#+/, '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}_\s]/gu, '').trim().replace(/\s+/g, '_');
-      return body ? '#' + body : '';
-    }
-    function renderCustomRubrics(selectedValue) {
-      const sel = document.getElementById('rubric-select');
-      [...sel.querySelectorAll('option[data-custom]')].forEach(o => o.remove());
-      loadCustomRubrics().forEach(r => {
-        const o = document.createElement('option');
-        o.value = r.id; o.textContent = r.label; o.dataset.custom = '1';
-        sel.appendChild(o);
+    // Справочник рубрик единый: его ведёт VII, сервер бота отдаёт его через /api/rubrics (при недоступности VII последнюю копию).
+    // Здесь только показ списка. Своих рубрик в браузере больше нет, создаются они в VII.
+    let rubricsLoadedAt = 0;
+    function renderRubricSelects(list) {
+      ['rubric-select', 'editor-rubric-select'].forEach(id => {
+        const sel = document.getElementById(id);
+        if (!sel) return;
+        const keep = sel.value;
+        sel.innerHTML = '';
+        sel.appendChild(new Option('Определить автоматически', 'auto'));
+        list.forEach(r => sel.appendChild(new Option(r.label, r.id)));
+        sel.value = [...sel.options].some(o => o.value === keep) ? keep : 'auto';
       });
-      document.getElementById('editor-rubric-select').innerHTML = sel.innerHTML;
-      if (selectedValue) sel.value = selectedValue;
-      updateCustomDelBtn();
     }
-    function updateCustomDelBtn() {
-      const sel = document.getElementById('rubric-select');
-      document.getElementById('custom-rubric-del').style.display = String(sel.value).startsWith('c') ? '' : 'none';
+    async function loadRubrics(force) {
+      if (!force && Date.now() - rubricsLoadedAt < 60000) return;
+      try {
+        const r = await fetch('/api/rubrics', { cache: 'no-store' });
+        if (!r.ok) throw new Error('rubrics ' + r.status);
+        const d = await r.json();
+        renderRubricSelects(Array.isArray(d.rubrics) ? d.rubrics : []);
+        rubricsLoadedAt = Date.now();
+        const note = document.getElementById('rubric-source-note');
+        if (note) note.textContent = d.stale && d.source !== 'builtin' ? 'VII недоступна, рубрики из последней сохранённой копии' : '';
+      } catch (e) { /* список остаётся прежним */ }
     }
-    function toggleCustomRubricForm() {
-      const f = document.getElementById('custom-rubric-form');
-      f.style.display = f.style.display === 'none' ? '' : 'none';
+    // Одноразовое напоминание: прежние рубрики из этого браузера не потеряны, их надо один раз перенести в VII.
+    function showOldRubricsNotice() {
+      let list = [];
+      try { list = JSON.parse(localStorage.getItem('customRubrics') || '[]'); } catch (e) { list = []; }
+      if (!Array.isArray(list) || !list.length) return;
+      const out = list.map(r => ({ label: r.label, hashtag: r.hashtag, desc: r.desc }));
+      const box = document.getElementById('rubric-notice');
+      const json = JSON.stringify(out);
+      box.style.display = '';
+      box.innerHTML = '';
+      const t = document.createElement('div');
+      t.style.cssText = 'font-size:13px;margin:0 0 6px;';
+      t.textContent = 'Свои рубрики теперь ведутся в VII. В этом браузере сохранены твои прежние рубрики (' + out.length + '). Скопируй список и вставь его в VII: Редакция, Рубрики, «Перенести свои рубрики из Post Bot».';
+      const ta = document.createElement('textarea');
+      ta.readOnly = true; ta.value = json; ta.style.cssText = 'width:100%;min-height:70px;font-size:12px;';
+      const b1 = document.createElement('button');
+      b1.type = 'button'; b1.className = 'action-btn'; b1.textContent = 'Скопировать список';
+      b1.onclick = async () => { try { await navigator.clipboard.writeText(json); b1.textContent = 'Скопировано'; } catch (e) { ta.select(); } };
+      const b2 = document.createElement('button');
+      b2.type = 'button'; b2.className = 'action-btn'; b2.textContent = 'Перенёс в VII, убрать напоминание';
+      b2.onclick = () => { try { localStorage.removeItem('customRubrics'); } catch (e) {} box.style.display = 'none'; };
+      box.append(t, ta, b1, b2);
     }
-    function saveCustomRubric() {
-      const label = document.getElementById('cr-label').value.trim();
-      const desc = document.getElementById('cr-desc').value.trim();
-      const hashtag = makeHashtag(document.getElementById('cr-tag').value, label);
-      if (!label || !desc || !hashtag) { showError('Нужны название, описание и хэштег'); return; }
-      const list = loadCustomRubrics();
-      if (list.length >= 10) { showError('Свои рубрики: максимум 10'); return; }
-      const id = 'c' + Date.now();
-      list.push({ id, label, desc, hashtag });
-      storeCustomRubrics(list);
-      ['cr-label', 'cr-desc', 'cr-tag'].forEach(i => { document.getElementById(i).value = ''; });
-      document.getElementById('custom-rubric-form').style.display = 'none';
-      hideError();
-      renderCustomRubrics(id);
-    }
-    function deleteCustomRubric() {
-      const id = document.getElementById('rubric-select').value;
-      if (!String(id).startsWith('c')) return;
-      storeCustomRubrics(loadCustomRubrics().filter(r => r.id !== id));
-      renderCustomRubrics('auto');
-    }
-    document.getElementById('rubric-select').addEventListener('change', updateCustomDelBtn);
-    renderCustomRubrics();
-
-    const RUBRIC_HASHTAGS = {
-      '1': '#механика_спортсбука', '2': '#провайдеры_контракты', '3': '#трейдинг_маржа',
-      '4': '#запуск_geo', '5': '#казино_спортсбук', '6': '#crm_retention',
-      '7': '#метрики_pnl', '9': '#разбор_релизов',
-      '10': '#новости_изнутри', '11': '#из_практики', '12': '#ai_операции',
-      '14': '#инструменты', '16': '#100_голосов'
-    };
+    loadRubrics(true);
+    showOldRubricsNotice();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadRubrics(); });
 
     // ===== ОБЛОЖКА: карточка в стиле игрового рейтинга =====
     // Gemini рисует только арт (без текста). Рамку, цифру, код темы и титул накладывает приложение на canvas:
@@ -3573,12 +3536,9 @@
       }
 
       let forcedLabel = null;
-      let forcedHashtag = null;
       if (rubricValue !== 'auto') {
         const option = [...document.getElementById('rubric-select').options].find(o => o.value === rubricValue);
         forcedLabel = option ? option.textContent : null;
-        const custom = loadCustomRubrics().find(r => r.id === rubricValue);
-        forcedHashtag = custom ? custom.hashtag : (RUBRIC_HASHTAGS[rubricValue] || null);
       }
 
       lastMode = 'newsquote';
@@ -3601,7 +3561,7 @@
         const response = await fetch('/api/rubric-format', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ postText: input, forcedLabel, forcedHashtag, customRubrics: loadCustomRubrics() })
+          body: JSON.stringify({ postText: input, rubricId: rubricValue })
         });
 
         const data = await readApi(response);
