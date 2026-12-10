@@ -2468,6 +2468,7 @@ async function setupTelegramBot() {
   await tgApi('setWebhook', { url: desired, secret_token: webhookSecret(), allowed_updates: ['message', 'callback_query', 'chat_member'] });
   await tgApi('setMyCommands', { commands: [
     { command: 'scheduled', description: 'Запланированные посты' },
+    { command: 'thought', description: 'Быстрая мысль: текст или голос в канал' },
     { command: 'draft', description: 'Черновики Threads (автопилот)' },
     { command: 'replies', description: 'Ответы в Threads за N часов' },
     { command: 'stats', description: 'Отчет за 7 дней' },
@@ -5503,6 +5504,26 @@ const viiApi = require('./vii-api').createViiApi({
   assertPostText, httpError, formatWarsaw, scrub: scrubToken,
   aiEdit: ANTHROPIC_API_KEY ? claudeCallUsage : null,
   ownerId: () => (TELEGRAM_ALLOWED_USER_IDS[0] ? Number(TELEGRAM_ALLOWED_USER_IDS[0]) : null),
+  thoughtUsage: () => (thought ? thought.usage() : null),
+  log: (...a) => console.error(...a),
+});
+
+// Быстрая мысль (/thought): сессия в боте, расшифровка голоса и правка существующими функциями, постановка через vii-api. Callback-префикс «th:»
+const thought = require('./thought')({
+  env: process.env,
+  tgApi: (...a) => tgApi(...a),
+  botSend: (...a) => botSend(...a),
+  toHtml: toTelegramHtml,
+  tgDownload: (...a) => tgDownload(...a),
+  transcribe: (...a) => geminiTranscribe(...a),
+  voiceMedia: msg => { const m = voiceMediaOf(msg); return m ? { ...m, duration: (msg.voice && msg.voice.duration) || (msg.audio && msg.audio.duration) || 0 } : null; },
+  vii: viiApi,
+  notionReq: (...a) => notionReq(...a),
+  scheduleDsId: NOTION_SCHEDULE_DS_ID,
+  toRichText, schedQuery, schedUpdate, statusIs, formatWarsaw, assertPostText,
+  scrub: scrubToken,
+  allowed: () => TELEGRAM_ALLOWED_USER_IDS,
+  aiConfigured: () => !!ANTHROPIC_API_KEY,
   log: (...a) => console.error(...a),
 });
 
@@ -5652,6 +5673,7 @@ async function handleBotUpdate(update) {
   if (update.callback_query) {
     if (/^iv:/.test(String(update.callback_query.data || ''))) return handleInviteCallback(update.callback_query).catch(e => console.error('invite cb:', scrubToken(e.message)));
     if (/^vo:/.test(String(update.callback_query.data || ''))) return handleVoiceCallback(update.callback_query).catch(e => console.error('voice cb:', scrubToken(e.message)));
+    if (/^th:/.test(String(update.callback_query.data || ''))) return thought.handleCallback(update.callback_query).catch(e => console.error('thought cb:', scrubToken(e.message)));
     if (/^ar:/.test(String(update.callback_query.data || ''))) return archivePicker.handleCallback(update.callback_query).catch(e => console.error('archive cb:', scrubToken(e.message)));
     if (/^ap:/.test(String(update.callback_query.data || ''))) return handleApCallback(update.callback_query).catch(e => console.error('autopilot cb:', scrubToken(e.message)));
     if (/^cx:\d+$/.test(String(update.callback_query.data || ''))) return handleCommentCallback(update.callback_query);
@@ -5669,6 +5691,7 @@ async function handleBotUpdate(update) {
     return botSend(msg.chat.id, `Нет доступа. Твой Telegram ID: ${userId}`);
   }
   if (msg.text && await archivePicker.handleMessage(msg).catch(e => { console.error('archive msg:', scrubToken(e.message)); return false; })) return;
+  if ((msg.text || isVoiceMessage(msg)) && await thought.handleMessage(msg).catch(e => { console.error('thought msg:', scrubToken(e.message)); return false; })) return;
   if (msg.text && voiceDonePending.has(userId)) {
     if (msg.text.startsWith('/')) voiceDonePending.delete(userId);
     else {

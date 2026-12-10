@@ -214,6 +214,8 @@ function createViiApi(deps) {
     fix: 'ИСПРАВИТЬ ОШИБКИ: только орфография, пунктуация, опечатки и явные грамматические ошибки. Формулировки, порядок и смысл не менять.',
     edit: 'ОТРЕДАКТИРОВАТЬ: убрать повторы и воду, выровнять ритм. Смысл, факты и позицию автора не менять, новых утверждений не добавлять.',
     sharper: 'СДЕЛАТЬ ОСТРЕЕ: формулировки точнее и жёстче. Позицию автора не усиливать сверх сказанного, новых фактов и утверждений не добавлять.',
+    expand: 'РАЗВИТЬ: продолжить мысль автора ещё на два или три предложения глубже, опираясь только на то, что уже сказано в тексте: следствие, механика, возражение к самой себе. Не выдумывать ни фактов, ни чисел, ни имён, ни историй, ни личного опыта, ни примеров из практики. Если опереться не на что, оставить текст почти без изменений. Без вывода-морали и вопроса к читателям.',
+    voice: 'ОЧИСТИТЬ РЕЧЬ: это расшифровка голосового. Убрать слова-паразиты, повторы, оговорки и оборванные фразы, расставить знаки препинания и абзацы. Лексику, интонацию и порядок мыслей автора сохранить, смысл не менять, ничего не добавлять.',
   };
   const EDIT_RULES = `Ты редактор Telegram-постов Дмитрия Скакунова (iGaming, sportsbook). Ты получаешь готовый пост и один режим правки. Верни ТОЛЬКО текст поста, без пояснений и вариантов.
 Жёсткие правила:
@@ -229,7 +231,7 @@ function createViiApi(deps) {
     if (!text.trim()) throw d.httpError(400, 'Пустой текст');
     if (text.length > 8000) throw d.httpError(400, 'Текст длиннее 8000 знаков');
     const mode = String(body.mode || '');
-    if (!EDIT_MODES[mode]) throw d.httpError(400, 'mode: fix, edit или sharper');
+    if (!EDIT_MODES[mode]) throw d.httpError(400, 'mode: fix, edit, sharper, expand или voice');
     if (typeof d.aiEdit !== 'function') throw d.httpError(503, 'Правка моделью не настроена: нет ключа Anthropic');
     const r = await d.aiEdit(`${EDIT_RULES}\n\nРЕЖИМ: ${EDIT_MODES[mode]}`, text, 3000);
     if (!r || !r.text) throw d.httpError(502, 'Модель не вернула текст');
@@ -250,6 +252,7 @@ function createViiApi(deps) {
       'POST /api/vii/slot': slot,
       'GET /api/vii/queue': () => queue(),
       'POST /api/vii/queue-action': queueAction,
+      'GET /api/vii/thought-usage': () => ({ ok: true, ...(typeof d.thoughtUsage === 'function' ? d.thoughtUsage() : {}) }),
     };
     const h = handlers[req.method + ' ' + url];
     if (!h) { send(404, { ok: false, error: 'not found' }); return true; }
@@ -269,7 +272,8 @@ function createViiApi(deps) {
     return true;
   }
 
-  return { route, noteChannelPost, _state: { inflight, recent, reserved, posted } };
+  // Для /thought в самом боте: те же постановка, окна и правка, без похода через HTTP
+  return { route, noteChannelPost, schedule, slot, edit, ensureProps, busyTimes, rules, editModes: Object.keys(EDIT_MODES), _state: { inflight, recent, reserved, posted } };
 }
 
 module.exports = { createViiApi };
