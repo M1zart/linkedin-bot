@@ -247,3 +247,46 @@ test('повтор после отмены записи: новая запись
   assert.strictEqual(again.status, 'cancelled');
   assert.strictEqual(env.created, 1);
 });
+
+// ── Правка текста моделью (этап B): платный вызов по кнопке, один запрос, расход возвращается в ответе ──
+test('правка: один вызов модели, режим попадает в промпт, расход токенов возвращается; без Notion тоже работает', async () => {
+  const { deps } = makeEnv();
+  const calls = [];
+  deps.aiEdit = async (system, user, max) => { calls.push({ system, user, max }); return { text: '  Исправленный текст  ', usage: { input_tokens: 700, output_tokens: 120, model: 'claude-test' } }; };
+  deps.scheduleConfigured = () => false; // очередь не настроена: правка к ней не обращается
+  const api = createViiApi(deps);
+  await withServer(api, async call => {
+    const r = await call('POST', '/api/vii/edit', { text: 'Исходный текст', mode: 'sharper' });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(r.json.text, 'Исправленный текст');
+    assert.deepStrictEqual(r.json.usage, { input_tokens: 700, output_tokens: 120, model: 'claude-test' });
+    assert.strictEqual(calls.length, 1);
+    assert.match(calls[0].system, /СДЕЛАТЬ ОСТРЕЕ/);
+    assert.match(calls[0].system, /Не добавляй фактов/);
+    assert.strictEqual(calls[0].user, 'Исходный текст');
+    // очередь без Notion по-прежнему закрыта
+    assert.strictEqual((await call('GET', '/api/vii/queue')).status, 503);
+  });
+});
+
+test('правка: плохой режим, пустой и слишком длинный текст, нет ключа модели, сбой модели; без секрета 403 и модель не вызывается', async () => {
+  const { deps } = makeEnv();
+  let n = 0;
+  deps.aiEdit = async () => { n++; return null; };
+  const api = createViiApi(deps);
+  await withServer(api, async call => {
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'rewrite' })).status, 400);
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: '  ', mode: 'fix' })).status, 400);
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'а'.repeat(8001), mode: 'fix' })).status, 400);
+    assert.strictEqual(n, 0);
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'fix' }, null)).status, 403);
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'fix' }, 'wrong')).status, 403);
+    assert.strictEqual(n, 0);
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'fix' })).status, 502); // модель вернула null
+  });
+  const noKey = makeEnv();
+  noKey.deps.aiEdit = null;
+  await withServer(createViiApi(noKey.deps), async call => {
+    assert.strictEqual((await call('POST', '/api/vii/edit', { text: 'т', mode: 'fix' })).status, 503);
+  });
+});

@@ -208,6 +208,34 @@ function createViiApi(deps) {
     });
   }
 
+  // ── Правка текста моделью (по кнопке, один вызов) ──
+  // Платная операция. Модель получает готовый текст и режим, возвращает текст и фактический расход токенов (его учитывает AI Cost Control в VII).
+  const EDIT_MODES = {
+    fix: 'ИСПРАВИТЬ ОШИБКИ: только орфография, пунктуация, опечатки и явные грамматические ошибки. Формулировки, порядок и смысл не менять.',
+    edit: 'ОТРЕДАКТИРОВАТЬ: убрать повторы и воду, выровнять ритм. Смысл, факты и позицию автора не менять, новых утверждений не добавлять.',
+    sharper: 'СДЕЛАТЬ ОСТРЕЕ: формулировки точнее и жёстче. Позицию автора не усиливать сверх сказанного, новых фактов и утверждений не добавлять.',
+  };
+  const EDIT_RULES = `Ты редактор Telegram-постов Дмитрия Скакунова (iGaming, sportsbook). Ты получаешь готовый пост и один режим правки. Верни ТОЛЬКО текст поста, без пояснений и вариантов.
+Жёсткие правила:
+- Не добавляй фактов, чисел, имён, цитат, сроков и личного опыта, которых нет в тексте. Если чего-то не хватает, оставь как есть.
+- Служебные строки не трогать: лейбл рубрики (первая строка с эмодзи), хэштег, подпись // D.S. //, пустые строки вокруг них.
+- Ссылки вида [текст](адрес) переноси символ в символ.
+- Жирный **...** оставляй на тех же фразах, если они не правятся.
+- Без тире как знака препинания, без маркированных списков, процент знаком %, без буквы «ё».
+- Не добавляй вступлений, выводов, вопросов к читателям и призывов подписаться.`;
+
+  async function edit(body) {
+    const text = String(body.text || '');
+    if (!text.trim()) throw d.httpError(400, 'Пустой текст');
+    if (text.length > 8000) throw d.httpError(400, 'Текст длиннее 8000 знаков');
+    const mode = String(body.mode || '');
+    if (!EDIT_MODES[mode]) throw d.httpError(400, 'mode: fix, edit или sharper');
+    if (typeof d.aiEdit !== 'function') throw d.httpError(503, 'Правка моделью не настроена: нет ключа Anthropic');
+    const r = await d.aiEdit(`${EDIT_RULES}\n\nРЕЖИМ: ${EDIT_MODES[mode]}`, text, 3000);
+    if (!r || !r.text) throw d.httpError(502, 'Модель не вернула текст');
+    return { ok: true, text: String(r.text).trim(), mode, usage: r.usage || null };
+  }
+
   // ── HTTP ──
   function route(req, res) {
     const url = req.url.split('?')[0];
@@ -215,8 +243,9 @@ function createViiApi(deps) {
     const send = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     const auth = String(req.headers.authorization || '');
     if (!d.secret || !d.safeEqual(auth, 'Bearer ' + d.secret)) { send(403, { ok: false, error: 'forbidden' }); return true; }
-    if (!d.scheduleConfigured()) { send(503, { ok: false, error: 'Расписание не настроено: нужен NOTION_API_KEY' }); return true; }
+    if (url !== '/api/vii/edit' && !d.scheduleConfigured()) { send(503, { ok: false, error: 'Расписание не настроено: нужен NOTION_API_KEY' }); return true; }
     const handlers = {
+      'POST /api/vii/edit': edit,
       'POST /api/vii/schedule': schedule,
       'POST /api/vii/slot': slot,
       'GET /api/vii/queue': () => queue(),

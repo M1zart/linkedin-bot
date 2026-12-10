@@ -1648,6 +1648,19 @@ async function claudeCall(system, user, maxTokens = 4096) {
   return data.content?.[0]?.text || null;
 }
 
+// Тот же вызов, но с фактическим расходом токенов: для платной правки по запросу VII, где расход учитывается в AI Cost Control.
+async function claudeCallUsage(system, user, maxTokens = 3000) {
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] })
+  });
+  const data = await response.json();
+  if (!response.ok || data.stop_reason === 'max_tokens') return null;
+  const u = data.usage || {};
+  return { text: data.content?.[0]?.text || null, usage: { input_tokens: u.input_tokens || 0, output_tokens: u.output_tokens || 0, model: data.model || MODEL } };
+}
+
 async function runFactTrim(inputText, postText) {
   try {
     const checkSystem = `Ты строгий фактчекер. Получаешь ИСХОДНЫЕ ДАННЫЕ и ЧЕРНОВИК поста. Разбери черновик по предложениям и найди те, которые содержат утверждение, НЕ подтвержденное исходными данными.
@@ -5488,6 +5501,7 @@ const viiApi = require('./vii-api').createViiApi({
   safeEqual, scheduleConfigured, notionReq, scheduleDsId: NOTION_SCHEDULE_DS_ID,
   schedQuery, schedCreate, schedGet, schedUpdate, statusIs, runScheduledPost, schedInFlight,
   assertPostText, httpError, formatWarsaw, scrub: scrubToken,
+  aiEdit: ANTHROPIC_API_KEY ? claudeCallUsage : null,
   ownerId: () => (TELEGRAM_ALLOWED_USER_IDS[0] ? Number(TELEGRAM_ALLOWED_USER_IDS[0]) : null),
   log: (...a) => console.error(...a),
 });
