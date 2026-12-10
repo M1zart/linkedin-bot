@@ -1,0 +1,249 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const crypto = require('crypto');
+const { createViiApi } = require('../vii-api');
+const { tzParts } = require('../slots');
+
+const NOW = Date.parse('2026-12-10T15:00:00Z'); // 16:00 по Варшаве
+const SECRET = 'test-vii-secret';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const httpError = (status, message) => Object.assign(new Error(message), { httpStatus: status });
+
+// Заменитель очереди Notion: строки, создание с задержкой, запрос по фильтрам из кода, отказы по команде
+function makeEnv(opts = {}) {
+  const store = opts.store || [];
+  const env = {
+    store, created: 0, published: [], failCreate: 0, failQuery: 0, hideMs: opts.hideMs || 0, now: NOW,
+  };
+  const visible = r => !(env.hideMs && Date.now() - r._born < env.hideMs); // задержка выдачи только что созданной строки
+  const match = (r, f) => {
+    if (f.and) return f.and.every(x => match(r, x));
+    if (f.or) return f.or.some(x => match(r, x));
+    if (f.property === 'Status') return r.status === f.select.equals;
+    if (f.property === 'Ключ VII') return r.viiKey === f.rich_text.equals;
+    if (f.property === 'Publish At') return Date.parse(r.publishAt) >= Date.parse(f.date.on_or_after);
+    throw new Error('фильтр не поддержан в тесте: ' + JSON.stringify(f));
+  };
+  const deps = {
+    secret: SECRET, env: opts.env || {}, now: () => env.now,
+    safeEqual: (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); },
+    scheduleConfigured: () => true,
+    notionReq: async () => ({}),
+    scheduleDsId: 'ds',
+    statusIs: s => ({ property: 'Status', select: { equals: s } }),
+    schedQuery: async (f) => { if (env.failQuery) { env.failQuery--; throw new Error('Notion 502'); } await sleep(2); return store.filter(r => visible(r) && match(r, f)); },
+    schedCreate: async (text, iso, owner, ask, img, extra) => {
+      if (env.failCreate) { env.failCreate--; throw httpError(502, 'Notion 502'); }
+      await sleep(15);
+      const meta = extra['Данные VII'].rich_text[0].text.content;
+      const row = { id: crypto.randomUUID(), text, publishAt: iso, status: 'scheduled', owner, link: null, error: '', askButton: !!ask, imageUrl: img ? 'x' : null,
+        viiKey: extra['Ключ VII'].rich_text[0].text.content, viiMeta: meta, _born: Date.now() };
+      store.push(row); env.created++;
+      return row;
+    },
+    schedGet: async id => { const r = store.find(x => x.id === id); if (!r) throw new Error('нет'); return r; },
+    schedUpdate: async (id, p) => { const r = store.find(x => x.id === id); if (p.status) r.status = p.status; if (p.publishAt) r.publishAt = p.publishAt; if (p.text !== undefined) r.text = p.text; },
+    runScheduledPost: async (row) => { env.published.push(row.id); await sleep(10); row.status = 'published'; row.link = 'https://t.me/c/1'; return { status: 'published', link: row.link }; },
+    schedInFlight: new Set(),
+    assertPostText: t => { if (!String(t || '').trim()) throw httpError(400, 'Пустой текст'); if (t.length > 4096) throw httpError(400, 'Длиннее 4096'); return t.length; },
+    httpError, formatWarsaw: iso => iso, scrub: s => s,
+    ownerId: () => 111,
+  };
+  return { env, deps, api: createViiApi(deps) };
+}
+
+const body = (over = {}) => ({ key: 'vii:draft:1:aaaa', text: 'Текст поста про линию', when: 'auto', kind: 'news', ...over });
+const warsaw = iso => { const p = tzParts(Date.parse(iso), 'Europe/Warsaw'); return `${p.d}.${p.mo} ${p.h}:${String(p.mi).padStart(2, '0')}`; };
+
+// Вызов обработчика через настоящий HTTP, чтобы проверить и защиту
+async function withServer(api, fn) {
+  const srv = http.createServer((req, res) => { if (!api.route(req, res)) { res.writeHead(404); res.end(); } });
+  await new Promise(r => srv.listen(0, r));
+  const base = 'http://127.0.0.1:' + srv.address().port;
+  const call = async (method, path, b, secret = SECRET) => {
+    const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(secret ? { Authorization: 'Bearer ' + secret } : {}) }, body: b ? JSON.stringify(b) : undefined });
+    return { status: r.status, json: await r.json() };
+  };
+  try { await fn(call); } finally { srv.close(); }
+}
+
+test('доступ: без секрета и с чужим секретом 403, с верным работает; пустой секрет закрывает всё', async () => {
+  const { api } = makeEnv();
+  await withServer(api, async call => {
+    assert.strictEqual((await call('GET', '/api/vii/queue', null, null)).status, 403);
+    assert.strictEqual((await call('GET', '/api/vii/queue', null, 'wrong')).status, 403);
+    assert.strictEqual((await call('GET', '/api/vii/queue')).status, 200);
+    assert.strictEqual((await call('GET', '/api/vii/nothing')).status, 404);
+  });
+  const closed = makeEnv();
+  closed.deps.secret = '';
+  const api2 = createViiApi(closed.deps);
+  await withServer(api2, async call => assert.strictEqual((await call('GET', '/api/vii/queue', null, '')).status, 403));
+});
+
+test('идемпотентность: двойное нажатие «Готово» (два одновременных запроса с одним ключом) создаёт одну запись', async () => {
+  const { env, api } = makeEnv();
+  const [a, b] = await Promise.all([schedule(api, body()), schedule(api, body())]);
+  assert.strictEqual(env.created, 1);
+  assert.strictEqual(a.id, b.id);
+  assert.strictEqual([a, b].filter(x => x.duplicate).length, 1);
+});
+
+// Прямой вызов через HTTP-обработчик без сервера: используем withServer для одного запроса
+async function schedule(api, b) { let out; await withServer(api, async call => { const r = await call('POST', '/api/vii/schedule', b); if (r.status !== 200) throw Object.assign(new Error(r.json.error), { status: r.status }); out = r.json; }); return out; }
+
+test('идемпотентность: десять параллельных запросов с одним ключом и пять с разными', async () => {
+  const { env, api } = makeEnv();
+  await withServer(api, async call => {
+    const same = await Promise.all(Array.from({ length: 10 }, () => call('POST', '/api/vii/schedule', body())));
+    assert.ok(same.every(r => r.status === 200));
+    assert.strictEqual(new Set(same.map(r => r.json.id)).size, 1);
+    assert.strictEqual(env.created, 1);
+    const diff = await Promise.all(Array.from({ length: 5 }, (_, i) => call('POST', '/api/vii/schedule', body({ key: 'vii:draft:' + (i + 2) + ':bbbb', text: 'Другой текст ' + i }))));
+    assert.ok(diff.every(r => r.status === 200));
+    assert.strictEqual(new Set(diff.map(r => r.json.publishAt)).size, 5, 'у пяти материалов пять разных окон');
+    assert.strictEqual(env.created, 6);
+  });
+});
+
+test('идемпотентность: повтор после потерянного ответа (запись создана, клиент не получил ответ)', async () => {
+  const { env, api } = makeEnv();
+  const first = await schedule(api, body());
+  const again = await schedule(api, body()); // тот же процесс: ответ из памяти
+  assert.strictEqual(again.id, first.id);
+  assert.strictEqual(again.duplicate, true);
+  assert.strictEqual(env.created, 1);
+});
+
+test('идемпотентность: повтор после перезапуска Post Bot находит запись в очереди по ключу', async () => {
+  const { env, deps, api } = makeEnv();
+  const first = await schedule(api, body());
+  const restarted = createViiApi(deps); // память пуста, очередь Notion та же
+  const again = await schedule(restarted, body());
+  assert.strictEqual(again.id, first.id);
+  assert.strictEqual(again.duplicate, true);
+  assert.strictEqual(env.created, 1);
+});
+
+test('идемпотентность: Notion не сразу отдаёт новую запись, повтор всё равно не создаёт дубль', async () => {
+  const { env, api } = makeEnv({ hideMs: 500 });
+  const first = await schedule(api, body());
+  const again = await schedule(api, body());
+  assert.strictEqual(again.id, first.id);
+  assert.strictEqual(env.created, 1);
+  // два материала сразу друг за другом: второе окно не совпадает с первым, хотя Notion первую запись ещё не показывает
+  const second = await schedule(api, body({ key: 'vii:draft:2:cccc', text: 'Второй материал' }));
+  assert.notStrictEqual(second.publishAt, first.publishAt);
+  assert.ok(Math.abs(Date.parse(second.publishAt) - Date.parse(first.publishAt)) >= 120 * 60000);
+});
+
+test('повтор после ошибки: сбой создания не оставляет записи, повтор с тем же ключом создаёт ровно одну', async () => {
+  const { env, api } = makeEnv();
+  env.failCreate = 1;
+  await assert.rejects(() => schedule(api, body()), e => e.status === 502);
+  assert.strictEqual(env.created, 0);
+  const ok = await schedule(api, body());
+  assert.strictEqual(env.created, 1);
+  assert.strictEqual(ok.duplicate, false);
+});
+
+test('сбой чтения очереди при проверке ключа: запись не создаётся (лучше ошибка, чем дубль)', async () => {
+  const { env, api } = makeEnv();
+  env.failQuery = 1;
+  await assert.rejects(() => schedule(api, body()), e => e.status === 500);
+  assert.strictEqual(env.created, 0);
+});
+
+test('тот же ключ с другим текстом отклоняется, запись не меняется', async () => {
+  const { env, api } = makeEnv();
+  await schedule(api, body());
+  await assert.rejects(() => schedule(api, body({ text: 'Совсем другой текст' })), e => e.status === 409);
+  assert.strictEqual(env.created, 1);
+  assert.strictEqual(env.store[0].text, 'Текст поста про линию');
+});
+
+test('проверка входа: ключ, пустой текст, неверное время', async () => {
+  const { env, api } = makeEnv();
+  await assert.rejects(() => schedule(api, body({ key: 'x' })), e => e.status === 400);
+  await assert.rejects(() => schedule(api, body({ text: '   ' })), e => e.status === 400);
+  await assert.rejects(() => schedule(api, body({ when: 'завтра' })), e => e.status === 400);
+  await assert.rejects(() => schedule(api, body({ when: '2026-12-10T15:00:30Z' })), e => e.status === 400); // меньше минуты
+  assert.strictEqual(env.created, 0);
+});
+
+test('автоокно: в пределах 09:00-20:00 Варшавы и не ближе 120 минут к занятому (очередь, недавно вышедшее, внешнее)', async () => {
+  const { env, api } = makeEnv();
+  env.store.push({ id: crypto.randomUUID(), text: 'x', status: 'scheduled', publishAt: '2026-12-10T15:30:00Z', owner: 111 });          // 16:30
+  env.store.push({ id: crypto.randomUUID(), text: 'y', status: 'published', publishAt: '2026-12-10T14:40:00Z', owner: 111, link: 'l' }); // вышло в 15:40, считается занятым
+  const r = await schedule(api, body({ extraBusy: ['2026-12-10T17:30:00Z'] }));                                                       // внешнее 18:30
+  assert.strictEqual(warsaw(r.publishAt), '11.12 9:00'); // 20:30 уже вне окна, поэтому утро следующего дня
+});
+
+test('ручное время имеет приоритет: запись создаётся, о близости других публикаций сообщается', async () => {
+  const { env, api } = makeEnv();
+  env.store.push({ id: crypto.randomUUID(), text: 'x', status: 'scheduled', publishAt: '2026-12-10T17:00:00Z', owner: 111 });
+  const r = await schedule(api, body({ when: '2026-12-10T17:30:00Z' }));
+  assert.strictEqual(r.publishAt, '2026-12-10T17:30:00.000Z');
+  assert.strictEqual(r.conflicts.length, 1);
+  assert.strictEqual(r.auto, false);
+});
+
+test('«сейчас»: публикуется один раз, двойное нажатие не публикует второй раз', async () => {
+  const { env, api } = makeEnv();
+  const [a, b] = await Promise.all([schedule(api, body({ when: 'now' })), schedule(api, body({ when: 'now' }))]);
+  assert.strictEqual(env.created, 1);
+  assert.strictEqual(env.published.length, 1);
+  assert.strictEqual(a.id, b.id);
+  assert.strictEqual(a.status, 'published');
+  const later = await schedule(api, body({ when: 'now' })); // и позже
+  assert.strictEqual(env.published.length, 1);
+  assert.strictEqual(later.duplicate, true);
+});
+
+test('очередь и действия: просмотр, отмена, перенос на ближайшее окно, чужая запись, запись не в очереди', async () => {
+  const { env, api } = makeEnv();
+  const r1 = await schedule(api, body());
+  const r2 = await schedule(api, body({ key: 'vii:draft:2:bbbb', text: 'Второй' }));
+  await withServer(api, async call => {
+    const q = await call('GET', '/api/vii/queue');
+    assert.strictEqual(q.json.items.length, 2);
+    assert.deepStrictEqual(q.json.rules, { intervalMin: 120, windowStart: '09:00', windowEnd: '20:00', tz: 'Europe/Warsaw' });
+    assert.strictEqual((await call('POST', '/api/vii/queue-action', { id: r1.id, action: 'cancel' })).json.status, 'cancelled');
+    assert.strictEqual((await call('POST', '/api/vii/queue-action', { id: r1.id, action: 'cancel' })).status, 409);
+    const mv = await call('POST', '/api/vii/queue-action', { id: r2.id, action: 'reschedule', when: 'auto' });
+    assert.strictEqual(mv.status, 200);
+    env.store.find(x => x.id === r2.id).owner = 999;
+    assert.strictEqual((await call('POST', '/api/vii/queue-action', { id: r2.id, action: 'cancel' })).status, 403);
+    assert.strictEqual((await call('POST', '/api/vii/queue-action', { id: 'zzz', action: 'cancel' })).status, 400);
+  });
+});
+
+test('слоты без резерва: предварительный список окон не занимает время', async () => {
+  const { env, api } = makeEnv();
+  await withServer(api, async call => {
+    const a = await call('POST', '/api/vii/slot', { count: 3 });
+    const b = await call('POST', '/api/vii/slot', { count: 3 });
+    assert.deepStrictEqual(a.json.slots, b.json.slots);
+    assert.strictEqual(a.json.slots.length, 3);
+    assert.strictEqual(env.created, 0);
+  });
+});
+
+test('публикации, замеченные этим процессом (в том числе «сразу» мимо очереди), занимают окно', async () => {
+  const { env, api } = makeEnv();
+  api.noteChannelPost(NOW - 10 * 60000); // вышло 10 минут назад
+  const r = await schedule(api, body());
+  assert.ok(Date.parse(r.publishAt) - (NOW - 10 * 60000) >= 120 * 60000);
+});
+
+test('повтор после отмены записи: новая запись не создаётся, вернётся фактический статус «cancelled»', async () => {
+  const { env, api } = makeEnv();
+  const first = await schedule(api, body());
+  await withServer(api, async call => assert.strictEqual((await call('POST', '/api/vii/queue-action', { id: first.id, action: 'cancel' })).status, 200));
+  const again = await schedule(api, body());
+  assert.strictEqual(again.id, first.id);
+  assert.strictEqual(again.status, 'cancelled');
+  assert.strictEqual(env.created, 1);
+});

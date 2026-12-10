@@ -1,0 +1,246 @@
+'use strict';
+// Закрытый API для VII: постановка материалов в существующую очередь Post Bot, поиск свободного окна, просмотр и действия над очередью.
+// Своей очереди и своего планировщика здесь нет: строки лежат в той же базе Notion, публикует тот же schedulerTick.
+// Доступ только по заголовку Authorization: Bearer VII_API_SECRET (отдельный секрет, не токен бота и не секрет голосов).
+const crypto = require('crypto');
+const slots = require('./slots');
+
+const KEY_RE = /^[A-Za-z0-9:_.\-]{8,120}$/;
+const KINDS = ['news', 'thought', 'author', 'other'];
+const BODY_LIMIT = 6 * 1024 * 1024; // картинка до 4 МБ в base64 плюс текст
+const RECENT_TTL_MS = 10 * 60 * 1000;
+const RESERVE_TTL_MS = 3 * 60 * 1000;
+
+const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
+
+function createViiApi(deps) {
+  const d = deps;
+  const now = d.now || (() => Date.now());
+  const log = d.log || (() => {});
+
+  // Очередность постановок: одна за другой, чтобы два материала не получили одно окно
+  let chain = Promise.resolve();
+  const locked = fn => { const run = chain.then(fn, fn); chain = run.then(() => {}, () => {}); return run; };
+  // Те же ключи, что уже обрабатываются: параллельный повтор ждёт первый запрос и получает тот же ответ
+  const inflight = new Map();
+  // Недавно созданные строки (ключ -> ответ): Notion после создания может не сразу отдать строку в запросе
+  const recent = new Map();
+  // Только что занятое время: пока Notion не отдаёт новую строку, окно всё равно считается занятым
+  const reserved = [];
+  // Моменты фактических публикаций в канал, виденные этим процессом (любым путём: очередь, «сразу», /thought)
+  const posted = [];
+
+  const rules = () => ({
+    intervalMin: Number(d.env.VII_SLOT_INTERVAL_MIN) > 0 ? Number(d.env.VII_SLOT_INTERVAL_MIN) : 120,
+    windowStart: d.env.VII_WINDOW_START || '09:00',
+    windowEnd: d.env.VII_WINDOW_END || '20:00',
+    tz: 'Europe/Warsaw',
+  });
+
+  function noteChannelPost(ms = now()) { posted.push(ms); if (posted.length > 50) posted.shift(); }
+
+  function gc() {
+    const t = now();
+    for (const [k, v] of recent) if (t - v.at > RECENT_TTL_MS) recent.delete(k);
+    for (let i = reserved.length - 1; i >= 0; i--) if (t - reserved[i].at > RESERVE_TTL_MS) reserved.splice(i, 1);
+  }
+
+  let propsOk = false;
+  async function ensureProps() {
+    if (propsOk) return;
+    await d.notionReq('PATCH', `/v1/data_sources/${d.scheduleDsId}`, { properties: { 'Ключ VII': { rich_text: {} }, 'Данные VII': { rich_text: {} } } });
+    propsOk = true;
+  }
+
+  const metaOf = row => { try { return JSON.parse(row.viiMeta || '{}') || {}; } catch { return {}; } };
+
+  async function findByKey(key) {
+    const rows = await d.schedQuery({ property: 'Ключ VII', rich_text: { equals: key } }, 5);
+    return rows[0] || null;
+  }
+
+  // Занятое время: очередь Notion (запланированные, публикуются, недавно вышедшие), свежие резервы, публикации этого процесса, внешнее от VII
+  async function busyTimes(extra) {
+    const r = rules();
+    const since = new Date(now() - r.intervalMin * 60000).toISOString();
+    const rows = await d.schedQuery({ or: [
+      d.statusIs('scheduled'), d.statusIs('publishing'),
+      { and: [d.statusIs('published'), { property: 'Publish At', date: { on_or_after: since } }] },
+    ] }, 100);
+    gc();
+    const busy = rows.filter(x => x.publishAt).map(x => Date.parse(x.publishAt));
+    for (const x of reserved) busy.push(x.ms);
+    for (const ms of posted) busy.push(ms);
+    for (const e of (extra || [])) { const ms = Date.parse(e); if (Number.isFinite(ms)) busy.push(ms); }
+    return busy;
+  }
+
+  const extraOf = body => (Array.isArray(body.extraBusy) ? body.extraBusy.slice(0, 500) : []);
+
+  function view(row, extra = {}) {
+    const m = metaOf(row);
+    return {
+      id: row.id, status: row.status, publishAt: row.publishAt, local: row.publishAt ? d.formatWarsaw(row.publishAt) : '',
+      kind: m.kind || null, auto: !!m.auto, key: row.viiKey || null, link: row.link || null, error: row.error || '',
+      ...extra,
+    };
+  }
+
+  // ── Постановка ──
+  async function schedule(body) {
+    const key = String(body.key || '');
+    if (!KEY_RE.test(key)) throw d.httpError(400, 'Ключ постановки: 8-120 знаков, буквы, цифры и : _ . -');
+    const text = String(body.text || '');
+    d.assertPostText(text);
+    const kind = KINDS.includes(body.kind) ? body.kind : 'other';
+    const when = body.when === undefined ? 'auto' : body.when;
+    if (when !== 'auto' && when !== 'now' && !Number.isFinite(Date.parse(when))) throw d.httpError(400, 'when: auto, now или время в формате ISO');
+    const hash = sha(text);
+
+    const prior = inflight.get(key);
+    if (prior) { const r = await prior; return { ...r, duplicate: true }; }
+
+    const job = (async () => {
+      const lockedResult = await locked(async () => {
+        gc();
+        const cached = recent.get(key);
+        let found = cached ? cached.row : await findByKey(key); // сбой чтения очереди: ошибка, не повторное создание
+        // Запись из памяти могла уже измениться (отменена, опубликована): показываем её фактическое состояние
+        if (cached) found = await d.schedGet(found.id).catch(() => found);
+        if (found) {
+          const m = metaOf(found);
+          if (m.h && m.h !== hash) throw d.httpError(409, 'Этот ключ уже использован для другого текста. Нужен новый ключ.');
+          return { row: found, duplicate: true };
+        }
+        await ensureProps();
+        const r = rules();
+        let ms, conflicts = [];
+        if (when === 'now') ms = now();
+        else if (when === 'auto') {
+          const s = slots.nextSlot({ ...r, nowMs: now(), busy: await busyTimes(extraOf(body)) });
+          if (!s) throw d.httpError(409, 'В ближайшие 14 дней нет свободного окна. Укажи время вручную.');
+          ms = s.ms;
+        } else {
+          ms = Date.parse(when);
+          if (ms < now() + 60000) throw d.httpError(400, 'Время уже прошло или наступит меньше чем через минуту');
+          if (ms > now() + 366 * 24 * 3600 * 1000) throw d.httpError(400, 'Можно планировать не дальше чем на год вперёд');
+          conflicts = slots.conflictsAt(ms, await busyTimes(extraOf(body)), r.intervalMin).map(x => new Date(x).toISOString());
+        }
+        const owner = d.ownerId();
+        if (!owner) throw d.httpError(503, 'Нет TELEGRAM_ALLOWED_USER_IDS: некому быть владельцем записи');
+        const extraProps = {
+          'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] },
+          'Данные VII': { rich_text: [{ type: 'text', text: { content: JSON.stringify({ kind, auto: when === 'auto' || body.auto === true, h: hash }) } }] },
+        };
+        const row = await d.schedCreate(text, new Date(ms).toISOString(), owner, body.askButton === true, body.imageDataUrl || null, extraProps);
+        reserved.push({ ms, at: now() });
+        recent.set(key, { row, at: now() });
+        return { row, duplicate: false, conflicts, immediate: when === 'now' };
+      });
+      let { row } = lockedResult;
+      let out = view(row, { duplicate: lockedResult.duplicate, conflicts: lockedResult.conflicts || [] });
+      if (lockedResult.immediate && !lockedResult.duplicate) {
+        const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
+        out = { ...out, status: r.status, link: r.link || null, error: r.error || '' };
+      } else if (lockedResult.duplicate && row.status === 'scheduled' && when === 'now' && Date.parse(row.publishAt) <= now() + 60000 && !d.schedInFlight.has(row.id)) {
+        // Повтор «сейчас» после обрыва: запись создана, публикация могла не начаться. Если метка осталась scheduled, довести до конца
+        const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
+        out = { ...out, status: r.status, link: r.link || null, error: r.error || '' };
+      }
+      return { ok: true, ...out };
+    })();
+
+    inflight.set(key, job);
+    try { return await job; } finally { inflight.delete(key); }
+  }
+
+  async function slot(body) {
+    const r = rules();
+    const count = Math.min(Math.max(Number(body.count) || 1, 1), 3);
+    const busy = await busyTimes(extraOf(body));
+    const out = slots.nextSlots({ ...r, nowMs: now(), busy }, count);
+    return { ok: true, rules: r, slots: out.map(s => ({ iso: s.iso, local: d.formatWarsaw(s.iso) })) };
+  }
+
+  async function queue() {
+    const cutoff = now() - 7 * 24 * 3600 * 1000;
+    const rows = await d.schedQuery({ or: [d.statusIs('scheduled'), d.statusIs('publishing'), d.statusIs('failed'), d.statusIs('missed'), d.statusIs('published')] }, 100);
+    const items = rows
+      .filter(x => x.status === 'scheduled' || x.status === 'publishing' || (x.publishAt && Date.parse(x.publishAt) >= cutoff))
+      .map(x => view(x, { text: x.text, askButton: x.askButton, hasImage: !!x.imageUrl, type: x.type || null }));
+    return { ok: true, rules: rules(), items };
+  }
+
+  async function queueAction(body) {
+    const id = String(body.id || '');
+    if (!/^[0-9a-f-]{32,40}$/i.test(id)) throw d.httpError(400, 'Некорректный id');
+    const action = body.action;
+    if (!['cancel', 'reschedule', 'publish', 'edit'].includes(action)) throw d.httpError(400, 'Неизвестное действие');
+    let row;
+    try { row = await d.schedGet(id); } catch { throw d.httpError(404, 'Запись не найдена или очередь недоступна'); }
+    if (String(row.owner) !== String(d.ownerId())) throw d.httpError(403, 'Запись принадлежит не владельцу канала');
+    if (row.status !== 'scheduled') throw d.httpError(409, `Запись уже не в очереди: ${row.status}`);
+    if (d.schedInFlight.has(row.id)) throw d.httpError(409, 'Запись публикуется прямо сейчас');
+    if (action === 'cancel') { await d.schedUpdate(row.id, { status: 'cancelled' }); return { ok: true, status: 'cancelled' }; }
+    if (action === 'edit') { d.assertPostText(body.text); await d.schedUpdate(row.id, { text: body.text }); return { ok: true, status: 'scheduled' }; }
+    if (action === 'publish') {
+      const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
+      if (r.status === 'busy') throw d.httpError(409, 'Запись уже публикуется');
+      if (r.status !== 'published') throw d.httpError(502, `Не удалось опубликовать: ${r.error}`);
+      return { ok: true, status: 'published', link: r.link || null };
+    }
+    // reschedule: время вручную или ближайшее окно (сама запись не считается занятой)
+    return locked(async () => {
+      const r = rules();
+      let ms;
+      if (body.when === 'auto') {
+        const busy = (await busyTimes(extraOf(body))).filter(x => x !== Date.parse(row.publishAt));
+        const s = slots.nextSlot({ ...r, nowMs: now(), busy });
+        if (!s) throw d.httpError(409, 'В ближайшие 14 дней нет свободного окна');
+        ms = s.ms;
+      } else {
+        ms = Date.parse(body.when);
+        if (!Number.isFinite(ms) || ms < now() + 60000 || ms > now() + 366 * 24 * 3600 * 1000) throw d.httpError(400, 'Некорректное время');
+      }
+      await d.schedUpdate(row.id, { publishAt: new Date(ms).toISOString() });
+      reserved.push({ ms, at: now() });
+      return { ok: true, status: 'scheduled', publishAt: new Date(ms).toISOString(), local: d.formatWarsaw(new Date(ms).toISOString()) };
+    });
+  }
+
+  // ── HTTP ──
+  function route(req, res) {
+    const url = req.url.split('?')[0];
+    if (!url.startsWith('/api/vii/')) return false;
+    const send = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    const auth = String(req.headers.authorization || '');
+    if (!d.secret || !d.safeEqual(auth, 'Bearer ' + d.secret)) { send(403, { ok: false, error: 'forbidden' }); return true; }
+    if (!d.scheduleConfigured()) { send(503, { ok: false, error: 'Расписание не настроено: нужен NOTION_API_KEY' }); return true; }
+    const handlers = {
+      'POST /api/vii/schedule': schedule,
+      'POST /api/vii/slot': slot,
+      'GET /api/vii/queue': () => queue(),
+      'POST /api/vii/queue-action': queueAction,
+    };
+    const h = handlers[req.method + ' ' + url];
+    if (!h) { send(404, { ok: false, error: 'not found' }); return true; }
+    let raw = '', tooBig = false;
+    req.on('data', c => { raw += c; if (raw.length > BODY_LIMIT) { tooBig = true; req.destroy(); } });
+    req.on('end', async () => {
+      if (tooBig) return;
+      try {
+        const body = raw ? JSON.parse(raw) : {};
+        send(200, await h(body));
+      } catch (e) {
+        const status = e.httpStatus || (e instanceof SyntaxError ? 400 : 500);
+        log('vii-api', url, status, d.scrub ? d.scrub(e.message) : e.message);
+        send(status, { ok: false, error: d.scrub ? d.scrub(e.message) : e.message });
+      }
+    });
+    return true;
+  }
+
+  return { route, noteChannelPost, _state: { inflight, recent, reserved, posted } };
+}
+
+module.exports = { createViiApi };

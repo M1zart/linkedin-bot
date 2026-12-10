@@ -856,6 +856,7 @@ const server = http.createServer(async (req, res) => {
 
   // ── Голоса: список и карточки во вкладке «Голос» ──
   if (voiceApiRoute(req, res)) return;
+  if (viiApi.route(req, res)) return;
   if (voiceRoute(req, res)) return;
 
   // ── Threads: генерация, очередь, действия ──
@@ -2102,6 +2103,7 @@ async function publishToChannel(text, imageDataUrl, askButton = false) {
     const msg = friendlyTelegramError(e.message);
     throw httpError(502, ids.length ? `Картинка опубликована, а текст нет. Не публикуй её повторно. ${msg}` : msg);
   }
+  viiApi.noteChannelPost();
   return { ok: true, messageIds: ids, link: channelLink(ids[0]), withImage: !!photo, parts: ids.length };
 }
 
@@ -2236,6 +2238,8 @@ function pageToRow(p) {
     mod: fromRichText(pr['Модерация'] && pr['Модерация'].rich_text),
     draft: fromRichText(pr['Черновик'] && pr['Черновик'].rich_text),
     src: fromRichText(pr['Источник'] && pr['Источник'].rich_text),
+    viiKey: fromRichText(pr['Ключ VII'] && pr['Ключ VII'].rich_text),
+    viiMeta: fromRichText(pr['Данные VII'] && pr['Данные VII'].rich_text),
     views: pr['Просмотры'] && typeof pr['Просмотры'].number === 'number' ? pr['Просмотры'].number : null,
     likes: pr['Лайки'] && typeof pr['Лайки'].number === 'number' ? pr['Лайки'].number : null,
     replies: pr['Ответы'] && typeof pr['Ответы'].number === 'number' ? pr['Ответы'].number : null,
@@ -2283,7 +2287,7 @@ async function notionUploadImage(img) {
   return { id: created.id, name: filename };
 }
 
-async function schedCreate(text, iso, owner, askButton = false, imageDataUrl = null) {
+async function schedCreate(text, iso, owner, askButton = false, imageDataUrl = null, extraProps = null) {
   const properties = {
     Name: { title: [{ type: 'text', text: { content: shortPreview(text, 80) || 'Пост' } }] },
     Text: { rich_text: toRichText(text) },
@@ -2293,6 +2297,7 @@ async function schedCreate(text, iso, owner, askButton = false, imageDataUrl = n
   };
   // Без галочки свойство не пишем: пост создаётся, даже если checkbox «Кнопка вопроса» в базе ещё не заведён
   if (askButton) properties['Кнопка вопроса'] = { checkbox: true };
+  if (extraProps) Object.assign(properties, extraProps);
   if (imageDataUrl) {
     const img = parseImageDataUrl(imageDataUrl);
     try {
@@ -5475,6 +5480,17 @@ async function voiceHeroSend(chatId, number) {
 }
 
 // --- Mini App: список и карточка голосов ---
+
+// Закрытый API для VII (постановка в очередь, свободные окна, действия над очередью). Доступ по VII_API_SECRET, логика в vii-api.js
+const viiApi = require('./vii-api').createViiApi({
+  secret: (process.env.VII_API_SECRET || '').trim(),
+  env: process.env,
+  safeEqual, scheduleConfigured, notionReq, scheduleDsId: NOTION_SCHEDULE_DS_ID,
+  schedQuery, schedCreate, schedGet, schedUpdate, statusIs, runScheduledPost, schedInFlight,
+  assertPostText, httpError, formatWarsaw, scrub: scrubToken,
+  ownerId: () => (TELEGRAM_ALLOWED_USER_IDS[0] ? Number(TELEGRAM_ALLOWED_USER_IDS[0]) : null),
+  log: (...a) => console.error(...a),
+});
 
 // Закрытый API для TTS-бота (он принимает голосовые и расшифровывает их). Доступ по VOICE_API_SECRET
 const VOICE_API_SECRET = (process.env.VOICE_API_SECRET || '').trim();
