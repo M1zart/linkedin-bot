@@ -1204,7 +1204,7 @@
       try {
         const response = await fetch('/api/generate', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ prompt: input, tone, mode })
         });
 
@@ -1234,7 +1234,7 @@
       try {
         const response = await fetch('/api/comments', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ postText, threadText: threadText || '' })
         });
 
@@ -1517,7 +1517,7 @@
       try {
         const response = await fetch('/api/save-draft', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ postText: lastGenerated, topic: lastInput })
         });
 
@@ -1890,7 +1890,7 @@
         setEditorStatus('Готовлю план обложки...');
         const planResp = await fetch('/api/cover-plan', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ postText: text })
         });
         const { plan } = await readApi(planResp);
@@ -1905,7 +1905,7 @@
         try {
           const imgResp = await fetch('/api/cover-image', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
             body: JSON.stringify({ artPrompt: plan.art_prompt, count: 3 })
           });
           const { images } = await readApi(imgResp);
@@ -3505,7 +3505,7 @@
       try {
         const response = await fetch('/api/format-post', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ postText: input, platform: 'linkedin' })
         });
 
@@ -3560,7 +3560,7 @@
       try {
         const response = await fetch('/api/rubric-format', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
           body: JSON.stringify({ postText: input, rubricId: rubricValue })
         });
 

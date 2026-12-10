@@ -56,6 +56,11 @@ const noYo = t => String(t || '').replace(/ё/g, 'е').replace(/Ё/g, 'Е')
 // Рубрика «100 голосов»: оформление не должно менять слова героя. Если после оформления текст без разметки
 // отличается от исходного, берём исходный и добавляем лейбл, хэштег и подпись кодом.
 const rubricsLib = require('./rubrics');
+// Защита маршрутов: проверка Telegram и список разрешённых ID на всех AI-маршрутах и записи в Notion, потолки размера и частоты,
+// фильтр кейсов Career Cases для образцов стиля (security.js).
+const security = require('./security');
+const apiLimiter = security.createRateLimiter();
+const API_BODY_LIMIT = security.API_BODY_LIMIT;
 // Справочник рубрик Telegram берётся из VII. Без VII_RUBRICS_URL и VII_RUBRICS_TOKEN бот работает со встроенным снимком, как раньше.
 const rubricCatalog = rubricsLib.createCatalog({
   url: process.env.VII_RUBRICS_URL,
@@ -135,7 +140,7 @@ async function getStyleExamples() {
           'Content-Type': 'application/json',
           'Notion-Version': '2025-09-03',
         },
-        body: JSON.stringify({ page_size: 25 }),
+        body: JSON.stringify({ page_size: 100 }),
       }
     );
 
@@ -149,7 +154,7 @@ async function getStyleExamples() {
             'Content-Type': 'application/json',
             'Notion-Version': '2022-06-28',
           },
-          body: JSON.stringify({ page_size: 25 }),
+          body: JSON.stringify({ page_size: 100 }),
         }
       );
       if (!respOld.ok) throw new Error('Notion query failed');
@@ -174,8 +179,11 @@ async function getStyleExamples() {
 }
 
 function buildStyleText(results) {
+  // Конфиденциальные кейсы отсекаются здесь, до того как текст попадёт в промпт модели
+  const { allowed, excluded } = security.filterCases(results);
+  console.log(`Career Cases: допущено в образцы стиля ${allowed.length}, исключено ${excluded} (нет пометки «Можно называть компанию»)`);
   const cases = [];
-  for (const page of results) {
+  for (const page of allowed) {
     const props = page.properties || {};
     const title = props['Title']?.title?.[0]?.plain_text || '';
     const full = (props['Full Answers']?.rich_text || [])
@@ -298,6 +306,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // AI-маршруты и запись в Notion: только из Telegram Mini App и только для разрешённых ID, до чтения тела запроса
+  if (!(await security.guardRequest(req, res, { authorizeUser, limiter: apiLimiter, log: console.warn }))) return;
+
   // Параметры в адресе (например, ?reschedule=<id> из кнопки бота) не должны давать 404
   const pagePath = req.url.split('?')[0];
   const tmpImg = /^\/tmp-img\/([0-9a-f]{24})\.(png|jpg)$/.exec(pagePath);
@@ -325,7 +336,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/generate') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const { prompt, tone, mode } = JSON.parse(body);
@@ -395,7 +406,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/format-post') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const { postText } = JSON.parse(body);
@@ -454,7 +465,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/comments') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const { postText, threadText } = JSON.parse(body);
@@ -507,7 +518,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/save-draft') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const { postText, topic } = JSON.parse(body);
@@ -569,7 +580,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/rubric-format') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const parsedBody = JSON.parse(body);
@@ -663,9 +674,10 @@ const server = http.createServer(async (req, res) => {
 
   // ── Публикация в Telegram-канал: состояние настройки без пробных постов. Токен в ответ не попадает ──
   if (req.method === 'GET' && req.url.split('?')[0] === '/api/publish-diag') {
-    const out = { tokenPresent: !!TELEGRAM_BOT_TOKEN, channel: TELEGRAM_CHANNEL_ID || null, allowedUsers: TELEGRAM_ALLOWED_USER_IDS.length };
+    const full = (await authorizeUser(req)).ok;
+    const out = { tokenPresent: !!TELEGRAM_BOT_TOKEN, channel: full ? (TELEGRAM_CHANNEL_ID || null) : !!TELEGRAM_CHANNEL_ID, allowedUsers: full ? TELEGRAM_ALLOWED_USER_IDS.length : TELEGRAM_ALLOWED_USER_IDS.length > 0 };
     try {
-      if (TELEGRAM_BOT_TOKEN) {
+      if (full && TELEGRAM_BOT_TOKEN) {
         try {
           const me = await tgApi('getMe', {});
           out.bot = '@' + me.username;
@@ -901,7 +913,8 @@ const server = http.createServer(async (req, res) => {
 
   // ── Состояние планирования: Notion, планировщик, вебхук бота ──
   if (req.method === 'GET' && req.url.split('?')[0] === '/api/schedule-diag') {
-    const out = {
+    const full = (await authorizeUser(req)).ok;
+    const out = full ? {
       notionTokenPresent: !!NOTION_API_KEY,
       databaseId: NOTION_SCHEDULE_DB_ID,
       dataSourceId: NOTION_SCHEDULE_DS_ID,
@@ -909,9 +922,14 @@ const server = http.createServer(async (req, res) => {
       staleMinutes: SCHEDULE_STALE_MS / 60000,
       scheduler: schedulerState,
       webhook: { ...webhookState }
+    } : {
+      notionTokenPresent: !!NOTION_API_KEY,
+      intervalMs: SCHEDULER_INTERVAL_MS,
+      schedulerStarted: !!schedulerState.started,
+      webhookStatus: webhookState.status
     };
     try {
-      if (NOTION_API_KEY) {
+      if (full && NOTION_API_KEY) {
         try {
           const ds = await notionReq('GET', `/v1/data_sources/${NOTION_SCHEDULE_DS_ID}`);
           const need = ['Name', 'Text', 'Publish At', 'Status', 'Owner', 'Link', 'Error'];
@@ -921,7 +939,7 @@ const server = http.createServer(async (req, res) => {
           out.notion = { reachable: false, error: scrubToken(e.message) };
         }
       }
-      if (TELEGRAM_BOT_TOKEN) {
+      if (full && TELEGRAM_BOT_TOKEN) {
         try {
           const wi = await tgApi('getWebhookInfo', {});
           out.webhook.current = { url: wi.url || null, pendingUpdates: wi.pending_update_count, lastError: wi.last_error_message || null };
@@ -939,8 +957,16 @@ const server = http.createServer(async (req, res) => {
   // ── Проверка Gemini: принимает ли Google ключ и какие модели картинок доступны. Ключ в ответ не попадает ──
   if (req.method === 'GET' && req.url.split('?')[0] === '/api/cover-diag') {
     try {
-      const wantProbe = new URL(req.url, 'http://localhost').searchParams.get('probe') === '1';
-      const out = { keyPresent: !!GEMINI_API_KEY, configuredModel: GEMINI_IMAGE_MODEL, endpoint: GEMINI_API_URL };
+      const full = (await authorizeUser(req)).ok;
+      const wantProbe = full && new URL(req.url, 'http://localhost').searchParams.get('probe') === '1';
+      const out = { keyPresent: !!GEMINI_API_KEY, configuredModel: GEMINI_IMAGE_MODEL };
+      if (!full) {
+        // Без проверки Telegram: только есть ли ключ. Ни имён переменных, ни проб, ни запросов к Google
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(out, null, 2));
+        return;
+      }
+      out.endpoint = GEMINI_API_URL;
       // Что сервер реально видит в окружении (только имена и длины, значения не показываются).
       // Нестандартные символы в имени (пробел, кириллица, похожая на латиницу) выводятся escape-кодами.
       out.envNamesLikeGemini = Object.keys(process.env)
@@ -1018,7 +1044,7 @@ const server = http.createServer(async (req, res) => {
   // ── Обложка, шаг 1: Claude выбирает из поста цифру, титул, код темы и описание арта ──
   if (req.method === 'POST' && req.url === '/api/cover-plan') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         const { postText } = JSON.parse(body);
@@ -1079,7 +1105,7 @@ const server = http.createServer(async (req, res) => {
   // ── Обложка, шаг 2: Gemini рисует 1-3 варианта арта (без текста; рамку и надписи накладывает приложение) ──
   if (req.method === 'POST' && req.url === '/api/cover-image') {
     let body = '';
-    req.on('data', chunk => body += chunk);
+    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
     req.on('end', async () => {
       try {
         if (!GEMINI_API_KEY) {
@@ -1922,7 +1948,7 @@ async function botHint() {
 // Проверка подписи initData по документации Telegram Mini Apps:
 // secret = HMAC_SHA256(ключ "WebAppData", сообщение: токен бота), hash = HMAC_SHA256(ключ secret, строка проверки)
 function verifyTelegramInitData(initData) {
-  if (!initData) return { ok: false, status: 403, error: 'Публикация доступна только из Telegram Mini App: нет данных авторизации Telegram' };
+  if (!initData) return { ok: false, status: 403, error: 'Доступно только из Telegram Mini App: нет данных авторизации Telegram' };
   const params = new URLSearchParams(initData);
   const hash = params.get('hash');
   if (!hash) return { ok: false, status: 403, error: 'Данные авторизации Telegram без подписи' };
@@ -2876,7 +2902,8 @@ function threadsRoute(req, res) {
     try {
       if (url === '/api/threads-diag') {
         const out = { tokenPresent: threadsConfigured(), scheduleConfigured: scheduleConfigured() };
-        if (threadsConfigured()) {
+        const fullDiag = (await authorizeUser(req)).ok;
+        if (fullDiag && threadsConfigured()) {
           try { const me = await threadsReq('GET', '/me', { fields: 'id,username' }); out.tokenOk = !!me.id; out.replies = threadsReplyState; }
           catch (e) { out.tokenOk = false; out.error = scrubToken(e.message); }
         }

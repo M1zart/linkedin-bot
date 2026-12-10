@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const R = require('../rubrics');
+const H = require('./helpers');
 
 // Исходная таблица шага 1 и список выбора до интеграции (server.js и index.html, коммит 0141136).
 const ORIGINAL_TABLE = [
@@ -150,11 +151,11 @@ test('сквозной: список из VII, оформление, архив�
   const cache = path.join(os.tmpdir(), 'e2e-' + port + '.json');
   const child = spawn(process.execPath, ['--require', path.join(__dirname, 'mock-anthropic-preload.js'), path.join(__dirname, '..', 'server.js')], {
     env: { ...process.env, PORT: String(port), ANTHROPIC_API_KEY: 'x', VII_RUBRICS_URL: `http://127.0.0.1:${viiSrv.address().port}/feed/rubrics`, VII_RUBRICS_TOKEN: 'secret',
-      VII_RUBRICS_CACHE_FILE: cache, MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: '', NOTION_API_KEY: '' },
+      VII_RUBRICS_CACHE_FILE: cache, MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: H.BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS: H.USER_ID, NOTION_API_KEY: '' },
     stdio: 'ignore',
   });
   const base = `http://127.0.0.1:${port}`;
-  const post = (body) => fetch(base + '/api/rubric-format', { method: 'POST', body: JSON.stringify(body) });
+  const post = (body) => fetch(base + '/api/rubric-format', { method: 'POST', headers: { 'X-Telegram-Init-Data': H.signInitData() }, body: JSON.stringify(body) });
   try {
     for (let i = 0; i < 40; i++) { try { await fetch(base + '/api/rubrics'); break; } catch (e) { await sleep(150); } }
     const list = await (await fetch(base + '/api/rubrics')).json();
@@ -197,7 +198,7 @@ test('сквозной: пустой справочник VII не включа�
   const port = 39000 + Math.floor(Math.random() * 900);
   const child = spawn(process.execPath, ['--require', path.join(__dirname, 'mock-anthropic-preload.js'), path.join(__dirname, '..', 'server.js')], {
     env: { ...process.env, PORT: String(port), ANTHROPIC_API_KEY: 'x', VII_RUBRICS_URL: `http://127.0.0.1:${viiSrv.address().port}/f`, VII_RUBRICS_TOKEN: 's',
-      VII_RUBRICS_CACHE_FILE: path.join(os.tmpdir(), 'e2e-empty-' + port + '.json'), MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: '', NOTION_API_KEY: '' },
+      VII_RUBRICS_CACHE_FILE: path.join(os.tmpdir(), 'e2e-empty-' + port + '.json'), MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: H.BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS: H.USER_ID, NOTION_API_KEY: '' },
     stdio: 'ignore',
   });
   const base = `http://127.0.0.1:${port}`;
@@ -205,7 +206,7 @@ test('сквозной: пустой справочник VII не включа�
     for (let i = 0; i < 40; i++) { try { await fetch(base + '/api/rubrics'); break; } catch (e) { await sleep(150); } }
     const list = await (await fetch(base + '/api/rubrics')).json();
     assert.deepStrictEqual(list.rubrics, []); assert.strictEqual(list.source, 'vii');
-    const r = await fetch(base + '/api/rubric-format', { method: 'POST', body: JSON.stringify({ postText: 'Текст', rubricId: 'auto' }) });
+    const r = await fetch(base + '/api/rubric-format', { method: 'POST', headers: { 'X-Telegram-Init-Data': H.signInitData() }, body: JSON.stringify({ postText: 'Текст', rubricId: 'auto' }) });
     assert.strictEqual(r.status, 409);
   } finally { child.kill(); viiSrv.close(); capSrv.close(); }
 });
