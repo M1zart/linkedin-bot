@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const slots = require('./slots');
 
 const SIGNATURE = '// D.S. //';
+const BUTTON_TEXT = '💭 Быстрая мысль';       // текст постоянной кнопки клавиатуры бота (запускает тот же сценарий, что /thought)
 const SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;       // предел getFile у Telegram
 const MAX_TEXT = 3800;                           // запас до лимита Telegram 4096 (подпись и разметка)
@@ -77,7 +78,8 @@ function createThought(deps) {
   const aiLimit = () => (Number(d.env.THOUGHT_AI_DAILY_LIMIT) > 0 ? Math.floor(Number(d.env.THOUGHT_AI_DAILY_LIMIT)) : 20);
   const priceIn = () => Number(d.env.THOUGHT_PRICE_IN) || 3;
   const priceOut = () => Number(d.env.THOUGHT_PRICE_OUT) || 15;
-  const audioPrice = () => Number(d.env.THOUGHT_AUDIO_PRICE_IN) || 1;   // $ за миллион входных токенов Gemini, 25 токенов на секунду звука
+  const audioPrice = () => Number(d.env.THOUGHT_AUDIO_PRICE_IN) || 0.3;   // $ за миллион входных токенов Gemini (3.5 Flash-Lite: 0,30 для всех видов входа), 25 токенов на секунду звука
+  const audioPriceOut = () => Number(d.env.THOUGHT_AUDIO_PRICE_OUT) || 2.5; // $ за миллион выходных токенов (текст расшифровки, оценка по длине)
 
   const sessions = new Map();   // userId -> сессия (в памяти: после перезапуска открывается заново, текст сохранённых черновиков в Notion)
   // Учёт по суткам (Варшава), правки и расшифровка раздельно. В памяти: сбрасывается при перезапуске
@@ -196,6 +198,7 @@ function createThought(deps) {
     if (s.drafts.length) rows.push([cb(`Сохранённые черновики (${s.drafts.length})`, 'dl', s)]);
     rows.push([cb('Отмена', 'cx', s)]);
     await send(s, 'Слушаю. Пришли мысль текстом или голосовым в течение 30 минут.\nТекст пойдёт как есть, без AI. Расшифровка голоса стоит около 0,002 $ за минуту, правка моделью только по кнопке.', kb(rows));
+    if (d.installKeyboard) await d.installKeyboard(s.chatId).catch(() => {});   // постоянная кнопка внизу чата, один раз за запуск бота
     return true;
   }
 
@@ -216,13 +219,20 @@ function createThought(deps) {
         const buf = await d.tgDownload(media.fileId);
         text = await d.transcribe(buf, media.mime);
       } catch (e) {
-        await d.botSend(s.chatId, 'Не получилось расшифровать: ' + (d.scrub ? d.scrub(e.message) : e.message).slice(0, 250) + '\nСессия открыта: пришли голосовое ещё раз.');
+        const why = (d.scrub ? d.scrub(e.message) : e.message).slice(0, 250);
+        if (e.transcribeKind) {   // модель или ключ недоступны: повторять голосовое бессмысленно, остаётся текст
+          await d.botSend(s.chatId, 'Расшифровка голоса сейчас недоступна: ' + why + '\nГолосовые повторять не нужно. Пришли мысль текстом: она пойдёт как есть.');
+          return true;
+        }
+        s.voiceFails = (s.voiceFails || 0) + 1;
+        await d.botSend(s.chatId, 'Не получилось расшифровать: ' + why + (s.voiceFails >= 2 ? '\nЭто уже второй раз подряд. Пришли мысль текстом: она пойдёт как есть.' : '\nСессия открыта: пришли голосовое ещё раз или напиши текстом.'));
         return true;
       }
+      s.voiceFails = 0;
       const sec = Number(media.duration) || Math.round((media.size || 0) / 4000);
       const st = dayStats();
-      st.transcriptions += 1; st.transcribedSeconds += sec; st.transcribeCostUsd += sec * 25 / 1e6 * audioPrice();
       text = String(text || '').trim();
+      st.transcriptions += 1; st.transcribedSeconds += sec; st.transcribeCostUsd += sec * 25 / 1e6 * audioPrice() + Math.ceil(text.length / 3) / 1e6 * audioPriceOut();
       if (!text) { await d.botSend(s.chatId, 'В голосовом ничего не расслышал. Пришли ещё раз.'); return true; }
       if (text.length > MAX_TEXT) text = text.slice(0, MAX_TEXT);
       s.text = text; s.source = 'voice'; s.prev = null; touch(s);
@@ -236,7 +246,7 @@ function createThought(deps) {
     const userId = String(msg.from.id);
     const text = String(msg.text || '').trim();
     const cmd = text.split(/\s|@/)[0].toLowerCase();
-    if (cmd === '/thought') return start(msg);
+    if (cmd === '/thought' || text.replace(/\uFE0F/g, '') === BUTTON_TEXT) return start(msg);   // команда или постоянная кнопка клавиатуры бота
     const s = liveSession(userId);
     if (!s) return false;
     if (cmd === '/cancel') { await cancel(s, null, false); return true; }
@@ -418,4 +428,5 @@ module.exports.withSignature = withSignature;
 module.exports.stripSignature = stripSignature;
 module.exports.parseManualTime = parseManualTime;
 module.exports.SIGNATURE = SIGNATURE;
+module.exports.BUTTON_TEXT = BUTTON_TEXT;
 module.exports.DRAFT_STATUS = DRAFT_STATUS;

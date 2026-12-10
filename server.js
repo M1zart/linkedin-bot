@@ -967,6 +967,8 @@ const server = http.createServer(async (req, res) => {
           out.keyAccepted = true;
           out.configuredModelAvailable = names.includes(GEMINI_IMAGE_MODEL);
           out.imageModels = names.filter(n => /image|banana|imagen/i.test(n)).slice(0, 40);
+          out.transcribeModel = GEMINI_TRANSCRIBE_MODEL;                       // модель расшифровки голоса (GEMINI_TRANSCRIBE_MODEL)
+          out.transcribeModelAvailable = names.includes(GEMINI_TRANSCRIBE_MODEL);
 
           // ?probe=1: пробуем сгенерировать минимальную картинку каждой моделью и смотрим, у кого есть квота.
           // Imagen пропускаем (другой интерфейс). Успешная проба тратит одну картинку на модель,
@@ -4861,7 +4863,10 @@ async function snapshot48Tick() {
 // результат лежит в Notion-базе NOTION_VOICE_DS_ID и показывается во вкладке «Голос» Mini App.
 
 const NOTION_VOICE_DS_ID = (process.env.NOTION_VOICE_DS_ID || '').trim();
-const GEMINI_TRANSCRIBE_MODEL = process.env.GEMINI_TRANSCRIBE_MODEL || 'gemini-2.5-flash';
+// Модель расшифровки (100 голосов и быстрая мысль): переменная Railway GEMINI_TRANSCRIBE_MODEL, по умолчанию gemini-3.5-flash-lite (gemini-2.5-flash закрыт для новых проектов).
+const gTr = require('./gemini-transcribe');
+const GEMINI_TRANSCRIBE_MODEL = gTr.modelFromEnv(process.env);
+const GEMINI_TRANSCRIBE_TEMPERATURE = gTr.temperatureFromEnv(process.env);
 const GEMINI_FILES_BASE = 'https://generativelanguage.googleapis.com';
 const VOICE_STATUSES = ['черновик', 'на согласовании', 'согласован', 'готов к публикации', 'опубликован'];
 // База «100 голосов: ответы»: одна строка = один ответ. Для выборок и аналитики
@@ -5054,32 +5059,13 @@ async function geminiUploadFile(buf, mime) {
   return file;
 }
 
-async function geminiTranscribe(buf, mime) {
-  if (!GEMINI_API_KEY) throw new Error('GEMINI_API_KEY не задан в переменных Railway');
-  const m = /ogg|opus/i.test(mime) ? 'audio/ogg' : mime;
-  const part = buf.length <= VOICE_INLINE_MAX
-    ? { inline_data: { mime_type: m, data: buf.toString('base64') } }
-    : (f => ({ file_data: { mime_type: m, file_uri: f.uri } }))(await geminiUploadFile(buf, m));
-  const body = {
-    contents: [{ parts: [part, { text: 'Расшифруй это голосовое сообщение дословно, на языке оригинала (русский или украинский). Ничего не исправляй, не пересказывай и не добавляй. Верни только текст расшифровки, без пояснений и таймкодов.' }] }],
-    generationConfig: { temperature: 0 }
-  };
-  let last = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await geminiPost(`${GEMINI_LEGACY_BASE}/${GEMINI_TRANSCRIBE_MODEL}:generateContent`, body);
-    if (r.resp.ok) {
-      const text = (((r.data || {}).candidates || [])[0] || {}).content;
-      const out = text && (text.parts || []).map(p => p.text || '').join('').trim();
-      if (out) return out;
-      last = 'пустой ответ';
-    } else {
-      last = `HTTP ${r.resp.status}: ${((r.data && r.data.error && r.data.error.message) || r.raw || '').slice(0, 200)}`;
-      if (r.resp.status < 429 && r.resp.status !== 408) break; // 4xx кроме 408/429: повтор не поможет
-    }
-    await new Promise(res => setTimeout(res, 2000 * (attempt + 1)));
-  }
-  throw new Error('Gemini не расшифровал голосовое: ' + last);
-}
+const transcriber = gTr.createTranscriber({
+  model: GEMINI_TRANSCRIBE_MODEL, temperature: GEMINI_TRANSCRIBE_TEMPERATURE, inlineMax: VOICE_INLINE_MAX,
+  apiKey: () => GEMINI_API_KEY,
+  post: (model, body) => geminiPost(`${GEMINI_LEGACY_BASE}/${model}:generateContent`, body),
+  upload: (buf, mime) => geminiUploadFile(buf, mime),
+});
+const geminiTranscribe = (buf, mime) => transcriber.transcribe(buf, mime);
 
 async function tgDownload(fileId) {
   const f = await tgApi('getFile', { file_id: fileId });
@@ -5447,6 +5433,9 @@ async function voiceProcess(s) {
   } catch (e) {
     s.busy = false;
     console.error('voice process:', scrubToken(e.message));
+    if (e.transcribeKind) {   // модель или ключ недоступны: повтор «Готово» бессмысленен, пока это не исправлено
+      return botSend(s.chatId, `Расшифровка недоступна: ${scrubToken(e.message).slice(0, 400)}\n\nПовторять «Готово» не нужно: после исправления отправь голосовые заново (сессия в памяти и закроется при перезапуске).`, { reply_markup: voiceKb([[voiceCancelBtn]]) }).catch(() => {});
+    }
     return botSend(s.chatId, `Не получилось: ${scrubToken(e.message).slice(0, 400)}\n\nСессия сохранена, нажми «Готово» ещё раз.`, { reply_markup: voiceKb([[voiceDoneBtn, voiceCancelBtn]]) }).catch(() => {});
   }
 }
@@ -5511,7 +5500,18 @@ const viiApi = require('./vii-api').createViiApi({
 });
 
 // Быстрая мысль (/thought): сессия в боте, расшифровка голоса и правка существующими функциями, постановка через vii-api. Callback-префикс «th:»
+// Постоянная кнопка «💭 Быстрая мысль» под полем ввода: обычная клавиатура Telegram, существующие инлайн-кнопки остаются как были.
+// Нажатие отправляет текст кнопки, его принимает thought.js и открывает тот же сценарий, что /thought.
+const THOUGHT_BUTTON_TEXT = require('./thought').BUTTON_TEXT;
+const mainReplyKeyboard = () => ({ keyboard: [[{ text: THOUGHT_BUTTON_TEXT }]], resize_keyboard: true, is_persistent: true });
+const replyKeyboardInstalled = new Set();   // chatId, для которых кнопку уже показали с запуска бота (Telegram хранит её сам)
+async function installReplyKeyboard(chatId) {
+  if (replyKeyboardInstalled.has(String(chatId))) return;
+  replyKeyboardInstalled.add(String(chatId));
+  await botSend(chatId, `Кнопка «${THOUGHT_BUTTON_TEXT}» теперь всегда внизу чата.`, { reply_markup: mainReplyKeyboard() });
+}
 const thought = require('./thought')({
+  installKeyboard: (...a) => installReplyKeyboard(...a),
   env: process.env,
   tgApi: (...a) => tgApi(...a),
   botSend: (...a) => botSend(...a),
@@ -5765,7 +5765,7 @@ async function handleBotUpdate(update) {
     } catch (e) { return botSend(msg.chat.id, 'Не получилось: ' + scrubToken(e.message).slice(0, 300)).catch(() => {}); }
   }
   if (cmd === '/start' || cmd === '/help') {
-    return botSend(msg.chat.id, 'Команды:\n/scheduled: запланированные посты, отмена и публикация сразу.\n/replies 24: найти ответы в Threads за последние 24 часа (число часов можно менять).\n/stats: отчет по Threads и каналу за последние 7 дней (сам приходит по понедельникам).\n/rubrics 7: сводка по рубрикам Threads за 7 дней (число дней можно менять).\n/sources 7: откуда пришли подписчики канала по каждой ссылке (полный список, с нулями).\n/draft: подготовить черновики Threads на ближайшие дни (автопилот).\n\nСоздавать и планировать посты нужно в приложении (кнопка меню).');
+    return botSend(msg.chat.id, 'Команды:\n/scheduled: запланированные посты, отмена и публикация сразу.\n/replies 24: найти ответы в Threads за последние 24 часа (число часов можно менять).\n/stats: отчет по Threads и каналу за последние 7 дней (сам приходит по понедельникам).\n/rubrics 7: сводка по рубрикам Threads за 7 дней (число дней можно менять).\n/sources 7: откуда пришли подписчики канала по каждой ссылке (полный список, с нулями).\n/draft: подготовить черновики Threads на ближайшие дни (автопилот).\n/thought или кнопка «'+THOUGHT_BUTTON_TEXT+'»: быстрая мысль, текст или голос, в канал.\n\nСоздавать и планировать посты нужно в приложении (кнопка меню).', { reply_markup: mainReplyKeyboard() }).then(r => { replyKeyboardInstalled.add(String(msg.chat.id)); return r; });
   }
 }
 

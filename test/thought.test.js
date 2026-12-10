@@ -278,3 +278,65 @@ test('режимы expand и voice есть в правке и запрещаю�
   assert.match(src, /expand: 'РАЗВИТЬ[^']*Не выдумывать ни фактов, ни чисел/);
   assert.match(src, /voice: 'ОЧИСТИТЬ РЕЧЬ[^']*ничего не добавлять/);
 });
+
+// ── Патч после production-приёмки: кнопка клавиатуры и недоступная модель расшифровки ──
+
+test('постоянная кнопка «💭 Быстрая мысль» запускает тот же сценарий, что /thought, и ставится в клавиатуру один раз', async () => {
+  const installed = [];
+  const { env, deps } = makeEnv();
+  const h = createThought({ ...deps, installKeyboard: async chat => { installed.push(chat); } });
+  assert.equal(createThought.BUTTON_TEXT, '💭 Быстрая мысль');
+  assert.equal(await h.handleMessage(msg('💭 Быстрая мысль')), true);
+  assert.equal(h._state.sessions.size, 1);
+  assert.match(lastText(env), /Слушаю/);
+  assert.deepEqual(installed, [5]);
+  // вариант с селектором эмодзи (Telegram иногда присылает 💭 с U+FE0F) и повторное нажатие при открытой сессии
+  assert.equal(await h.handleMessage(msg('💭️ Быстрая мысль')), true);
+  assert.equal(h._state.sessions.size, 1);
+  // обычный текст без кнопки и без сессии не перехватывается
+  const h2 = createThought(makeEnv().deps);
+  assert.equal(await h2.handleMessage(msg('просто текст')), false);
+});
+
+test('модель расшифровки недоступна: повторять голосовое не предлагается, остаётся текст, сессия жива', async () => {
+  const { env, deps } = makeEnv();
+  deps.transcribe = async () => { const e = new Error('Модель расшифровки «gemini-2.5-flash» недоступна. Повтор не поможет: смени переменную GEMINI_TRANSCRIBE_MODEL в Railway. (HTTP 404)'); e.transcribeKind = 'model'; throw e; };
+  const h = createThought(deps);
+  await h.handleMessage(msg('/thought'));
+  await h.handleMessage(msg(undefined, { text: undefined, voice: { file_id: 'f' } }));
+  const last = env.sent[env.sent.length - 1];
+  assert.match(last, /недоступна/);
+  assert.doesNotMatch(last, /пришли голосовое ещё раз/i);
+  assert.match(last, /текстом/);
+  assert.equal(h._state.sessions.size, 1, 'сессия открыта: текст принимается');
+  await h.handleMessage(msg('Мысль текстом.'));
+  assert.equal([...h._state.sessions.values()][0].text, 'Мысль текстом.');
+  assert.equal(h.usage().transcriptions, 0, 'неудачная расшифровка в расходы не попадает');
+});
+
+test('временная ошибка расшифровки: один повтор допустим, на втором подряд предлагается текст', async () => {
+  const { env, deps } = makeEnv();
+  deps.transcribe = async () => { throw new Error('Gemini не расшифровал голосовое: HTTP 503'); };
+  const h = createThought(deps);
+  await h.handleMessage(msg('/thought'));
+  await h.handleMessage(msg(undefined, { text: undefined, voice: { file_id: 'f' } }));
+  assert.match(env.sent[env.sent.length - 1], /ещё раз или напиши текстом/);
+  await h.handleMessage(msg(undefined, { text: undefined, voice: { file_id: 'f' } }));
+  assert.match(env.sent[env.sent.length - 1], /второй раз подряд/);
+  assert.doesNotMatch(env.sent[env.sent.length - 1], /пришли голосовое ещё раз/i);
+});
+
+test('стоимость расшифровки: Gemini 3.5 Flash-Lite, 0,30 $ за млн входных (25 токенов в секунду) и 2,50 $ за млн выходных', async () => {
+  const { env, deps } = makeEnv();
+  deps.voiceMedia = msg => (msg.voice ? { fileId: 'f', mime: 'audio/ogg', size: 480000, duration: 60 } : null);
+  deps.transcribe = async () => 'а'.repeat(1200);          // около 400 токенов текста
+  const h = createThought(deps);
+  await h.handleMessage(msg('/thought'));
+  await h.handleMessage(msg(undefined, { text: undefined, voice: { file_id: 'f' } }));
+  const u = h.usage();
+  assert.equal(u.transcriptions, 1);
+  assert.equal(u.transcribedSeconds, 60);
+  // минута: 1500 токенов * 0,30 / 1e6 = 0,00045; 400 выходных * 2,50 / 1e6 = 0,001; итого около 0,0015 $
+  assert.ok(Math.abs(u.transcribeCostUsd - 0.00145) < 0.00011, String(u.transcribeCostUsd));
+  void env;
+});
