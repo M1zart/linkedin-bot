@@ -1,0 +1,264 @@
+{
+ "ok": true,
+ "rev": "073f98948b514a0f",
+ "rubrics": [
+  {
+   "id": "mehanika-sportsbuka",
+   "name": "Механика спортсбука",
+   "label": "⚙️ МЕХАНИКА СПОРТСБУКА",
+   "hashtag": "#механика_спортсбука",
+   "description": "Разбор механики",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "provaydery-i-kontrakty",
+   "name": "Провайдеры и контракты",
+   "label": "🤝 ПРОВАЙДЕРЫ И КОНТРАКТЫ",
+   "hashtag": "#провайдеры_контракты",
+   "description": "Провайдеры и контракты",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "treyding-i-marzha",
+   "name": "Трейдинг и маржа",
+   "label": "📊 ТРЕЙДИНГ И МАРЖА",
+   "hashtag": "#трейдинг_маржа",
+   "description": "Trading, risk, margin",
+   "verbatim": false,
+   "hint": "Разграничение «Трейдинг и маржа» и «Метрики и P&L», их часто путают. «Трейдинг и маржа»: если пост в первую очередь разбирает саму механику маржи, hold%, GGR/NGR, коэффициентов, лимитов, liability как предмет анализа. «Метрики и P&L»: если пост в первую очередь про управленческую ловушку в отчетности: метрика выглядит хорошо, а бизнес по факту слабеет, и это не видно сразу без сопоставления нескольких цифр. Если пост делает и то и то, приоритет у «Трейдинг и маржа», когда точка входа в текст это разбор конкретной механики или конкретных цифр маржи и hold, а не абстрактная управленческая ловушка.",
+   "status": "active"
+  },
+  {
+   "id": "kazino-i-sportsbuk",
+   "name": "Казино и спортсбук",
+   "label": "🎰 КАЗИНО И СПОРТСБУК",
+   "hashtag": "#казино_спортсбук",
+   "description": "Casino cross-sell",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "crm-i-retention",
+   "name": "CRM и retention",
+   "label": "🎯 CRM И RETENTION",
+   "hashtag": "#crm_retention",
+   "description": "CRM, бонусы, retention",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "metriki-i-p-l",
+   "name": "Метрики и P&L",
+   "label": "📈 МЕТРИКИ И P&L",
+   "hashtag": "#метрики_pnl",
+   "description": "KPI и метрики",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "razbor-relizov",
+   "name": "Разбор релизов",
+   "label": "🔍 РАЗБОР РЕЛИЗОВ",
+   "hashtag": "#разбор_релизов",
+   "description": "Разбор чужих фич и релизов",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "novosti-iznutri",
+   "name": "Новости изнутри",
+   "label": "🗞 НОВОСТИ ИЗНУТРИ",
+   "hashtag": "#новости_изнутри",
+   "description": "Комментарий новости",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "iz-praktiki",
+   "name": "Из практики",
+   "label": "🧩 ИЗ ПРАКТИКИ",
+   "hashtag": "#из_практики",
+   "description": "Личные наблюдения и кейсы",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "ai-v-operaciyah",
+   "name": "AI в операциях",
+   "label": "🤖 AI В ОПЕРАЦИЯХ",
+   "hashtag": "#ai_операции",
+   "description": "AI и автоматизация",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "instrumenty",
+   "name": "Инструменты",
+   "label": "🧰 ИНСТРУМЕНТЫ",
+   "hashtag": "#инструменты",
+   "description": "Инструменты и артефакты",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "100-golosov-igaming",
+   "name": "100 голосов iGaming",
+   "label": "🎙 100 ГОЛОСОВ iGAMING",
+   "hashtag": "#100_голосов",
+   "description": "Прямая речь героев, слова не меняются",
+   "verbatim": true,
+   "hint": null,
+   "status": "active"
+  },
+  {
+   "id": "etot-udivitel-nyy-mir-igaming",
+   "name": "Этот удивительный мир iGaming",
+   "label": "Этот удивительный мир iGaming",
+   "hashtag": "#этот_удивительный_мир_igaming",
+   "description": "истории из индустрии",
+   "verbatim": false,
+   "hint": null,
+   "status": "active"
+  }
+ ],
+ "known": [
+  {
+   "id": "mehanika-sportsbuka",
+   "hashtags": [
+    "#механика_спортсбука"
+   ],
+   "labels": [
+    "механика спортсбука"
+   ]
+  },
+  {
+   "id": "provaydery-i-kontrakty",
+   "hashtags": [
+    "#провайдеры_контракты"
+   ],
+   "labels": [
+    "провайдеры и контракты"
+   ]
+  },
+  {
+   "id": "treyding-i-marzha",
+   "hashtags": [
+    "#трейдинг_маржа"
+   ],
+   "labels": [
+    "трейдинг и маржа"
+   ]
+  },
+  {
+   "id": "zapusk-i-geo",
+   "hashtags": [
+    "#запуск_geo"
+   ],
+   "labels": [
+    "запуск и geo"
+   ]
+  },
+  {
+   "id": "kazino-i-sportsbuk",
+   "hashtags": [
+    "#казино_спортсбук"
+   ],
+   "labels": [
+    "казино и спортсбук"
+   ]
+  },
+  {
+   "id": "crm-i-retention",
+   "hashtags": [
+    "#crm_retention"
+   ],
+   "labels": [
+    "crm и retention"
+   ]
+  },
+  {
+   "id": "metriki-i-p-l",
+   "hashtags": [
+    "#метрики_pnl"
+   ],
+   "labels": [
+    "метрики и p l"
+   ]
+  },
+  {
+   "id": "razbor-relizov",
+   "hashtags": [
+    "#разбор_релизов"
+   ],
+   "labels": [
+    "разбор релизов"
+   ]
+  },
+  {
+   "id": "novosti-iznutri",
+   "hashtags": [
+    "#новости_изнутри"
+   ],
+   "labels": [
+    "новости изнутри"
+   ]
+  },
+  {
+   "id": "iz-praktiki",
+   "hashtags": [
+    "#из_практики"
+   ],
+   "labels": [
+    "из практики"
+   ]
+  },
+  {
+   "id": "ai-v-operaciyah",
+   "hashtags": [
+    "#ai_операции"
+   ],
+   "labels": [
+    "ai в операциях"
+   ]
+  },
+  {
+   "id": "instrumenty",
+   "hashtags": [
+    "#инструменты"
+   ],
+   "labels": [
+    "инструменты"
+   ]
+  },
+  {
+   "id": "100-golosov-igaming",
+   "hashtags": [
+    "#100_голосов"
+   ],
+   "labels": [
+    "100 голосов igaming"
+   ]
+  },
+  {
+   "id": "etot-udivitel-nyy-mir-igaming",
+   "hashtags": [
+    "#этот_удивительный_мир_igaming"
+   ],
+   "labels": [
+    "этот удивительный мир igaming"
+   ]
+  }
+ ]
+}

@@ -1517,11 +1517,24 @@
         if (!sel) return;
         const keep = sel.value;
         sel.innerHTML = '';
-        sel.appendChild(new Option('Определить автоматически', 'auto'));
+        // Три сценария: определить автоматически, выбрать рубрику вручную, оформить без рубрики (ни лейбла, ни рубричного хэштега).
+        const autoOpt = new Option('Определить автоматически', 'auto');
+        autoOpt.disabled = !list.some(r => !r.verbatim);   // нечего определять: в справочнике нет рубрик для автоопределения
+        sel.appendChild(autoOpt);
+        sel.appendChild(new Option('Без рубрики', 'none'));
         list.forEach(r => sel.appendChild(new Option(r.label, r.id)));
-        sel.value = [...sel.options].some(o => o.value === keep) ? keep : 'auto';
+        const ok = [...sel.options].some(o => o.value === keep && !o.disabled);
+        sel.value = ok ? keep : (autoOpt.disabled ? 'none' : 'auto');
       });
+      syncRubricButtons();
     }
+    function rubricButtonText(v) { return v === 'none' ? 'Оформить без рубрики' : v === 'auto' ? 'Определить рубрику и оформить' : 'Оформить с выбранной рубрикой'; }
+    function syncRubricButtons() {
+      const rb = document.getElementById('ready-btn'), nb = document.getElementById('next-rubric-btn');
+      if (rb && getReadyPlatform() === 'telegram') rb.textContent = rubricButtonText(document.getElementById('rubric-select').value);
+      if (nb) nb.textContent = document.getElementById('editor-rubric-select').value === 'none' ? 'Оформить без рубрики' : 'Применить рубрику и оформить';
+    }
+    ['rubric-select', 'editor-rubric-select'].forEach(id => document.getElementById(id).addEventListener('change', syncRubricButtons));
     async function loadRubrics(force) {
       if (!force && Date.now() - rubricsLoadedAt < 60000) return;
       try {
@@ -1531,34 +1544,61 @@
         renderRubricSelects(Array.isArray(d.rubrics) ? d.rubrics : []);
         rubricsLoadedAt = Date.now();
         const note = document.getElementById('rubric-source-note');
-        if (note) note.textContent = d.stale && d.source !== 'builtin' ? 'VII недоступна, рубрики из последней сохранённой копии' : '';
+        if (note) {
+          const noAuto = !(d.rubrics || []).some(r => !r.verbatim);
+          note.textContent = d.stale && d.source === 'last_good' ? 'VII недоступна, рубрики из последней сохранённой копии'
+            : d.stale && d.source === 'builtin' ? 'VII недоступна, копии нет: показан встроенный список рубрик, он мог устареть'
+            : d.source === 'vii' && noAuto ? 'В VII нет действующих рубрик для автоопределения: выбери рубрику вручную или оформи без рубрики' : '';
+        }
+        updateOldRubricsNotice(d);
       } catch (e) { /* список остаётся прежним */ }
     }
-    // Одноразовое напоминание: прежние рубрики из этого браузера не потеряны, их надо один раз перенести в VII.
-    function showOldRubricsNotice() {
-      let list = [];
-      try { list = JSON.parse(localStorage.getItem('customRubrics') || '[]'); } catch (e) { list = []; }
-      if (!Array.isArray(list) || !list.length) return;
-      const out = list.map(r => ({ label: r.label, hashtag: r.hashtag, desc: r.desc }));
+    // Прежние «свои рубрики» из этого браузера. Напоминание живёт, пока их нет в VII, и исчезает само, когда лента VII подтверждает перенос
+    // (хэштег и лейбл рубрики найдены в справочнике VII в любом статусе). Кнопок «убрать» нет: данные не удаляются, пока перенос не подтверждён.
+    // Эти функции повторяют normLabel, normTag и pendingMigration из rubrics.js, совпадение проверяет тест.
+    function normLabel(s) { return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/_/g, ' ').replace(/\s+/g, ' ').trim(); }
+    function normTag(s) { return '#' + String(s || '').trim().replace(/^#+/, '').toLowerCase().replace(/ё/g, 'е'); }
+    function pendingMigration(oldList, known) {
+      const kn = Array.isArray(known) ? known : [];
+      return (Array.isArray(oldList) ? oldList : []).filter(r => {
+        const tag = normTag(r && r.hashtag), lab = normLabel(r && r.label);
+        return !(tag.length > 1 && lab && kn.some(e => e.hashtags.includes(tag) && e.labels.includes(lab)));
+      });
+    }
+    function readOldRubrics() {
+      try { const v = JSON.parse(localStorage.getItem('customRubrics') || '[]'); return Array.isArray(v) ? v.filter(r => r && r.label && r.hashtag) : []; } catch (e) { return []; }
+    }
+    function updateOldRubricsNotice(d) {
       const box = document.getElementById('rubric-notice');
-      const json = JSON.stringify(out);
+      if (!box) return;
+      const old = readOldRubrics();
+      // Подтвердить перенос можно только по ленте VII: без неё (VII не подключена, недоступна и копии нет) напоминание не показывается
+      const confirmable = d && (d.source === 'vii' || d.source === 'last_good');
+      if (!old.length || !confirmable) { box.style.display = 'none'; return; }
+      const pending = pendingMigration(old, d.known);
+      if (!pending.length) {
+        try { localStorage.removeItem('customRubrics'); } catch (e) {}
+        box.style.display = 'none';
+        return;
+      }
+      const data = JSON.stringify(pending.map(r => ({ label: r.label, hashtag: r.hashtag, desc: r.desc })));
       box.style.display = '';
       box.innerHTML = '';
       const t = document.createElement('div');
       t.style.cssText = 'font-size:13px;margin:0 0 6px;';
-      t.textContent = 'Свои рубрики теперь ведутся в VII. В этом браузере сохранены твои прежние рубрики (' + out.length + '). Скопируй список и вставь его в VII: Редакция, Рубрики, «Перенести свои рубрики из Post Bot».';
-      const ta = document.createElement('textarea');
-      ta.readOnly = true; ta.value = json; ta.style.cssText = 'width:100%;min-height:70px;font-size:12px;';
+      t.textContent = 'Свои рубрики теперь ведутся в VII. Не перенесено: ' + pending.map(r => r.label).join(', ') + '. Скопируй данные и вставь их в VII: Редакция, Рубрики, «Перенести свои рубрики из Post Bot». Напоминание исчезнет само после переноса.';
       const b1 = document.createElement('button');
-      b1.type = 'button'; b1.className = 'action-btn'; b1.textContent = 'Скопировать список';
-      b1.onclick = async () => { try { await navigator.clipboard.writeText(json); b1.textContent = 'Скопировано'; } catch (e) { ta.select(); } };
-      const b2 = document.createElement('button');
-      b2.type = 'button'; b2.className = 'action-btn'; b2.textContent = 'Перенёс в VII, убрать напоминание';
-      b2.onclick = () => { try { localStorage.removeItem('customRubrics'); } catch (e) {} box.style.display = 'none'; };
-      box.append(t, ta, b1, b2);
+      b1.type = 'button'; b1.className = 'action-btn'; b1.textContent = 'Скопировать данные для VII';
+      b1.onclick = async () => {
+        try { await navigator.clipboard.writeText(data); b1.textContent = 'Скопировано'; return; } catch (e) { /* буфер недоступен: покажем данные для ручного копирования */ }
+        if (box.querySelector('textarea')) return;
+        const ta = document.createElement('textarea');
+        ta.readOnly = true; ta.value = data; ta.style.cssText = 'width:100%;min-height:70px;font-size:12px;';
+        box.appendChild(ta); ta.select(); b1.textContent = 'Скопируй данные из поля';
+      };
+      box.append(t, b1);
     }
     loadRubrics(true);
-    showOldRubricsNotice();
     document.addEventListener('visibilitychange', () => { if (!document.hidden) loadRubrics(); });
 
     // ===== ОБЛОЖКА: карточка в стиле игрового рейтинга =====
@@ -3402,7 +3442,7 @@
       document.getElementById('ready-rubric-block').style.display = isTg ? '' : 'none';
       document.getElementById('ready-th-block').style.display = isTh ? '' : 'none';
       const btn = document.getElementById('ready-btn');
-      btn.textContent = isTg ? 'Определить рубрику и оформить' : isTh ? 'Поставить в очередь Threads' : 'Оформить для LinkedIn';
+      btn.textContent = isTg ? rubricButtonText(document.getElementById('rubric-select').value) : isTh ? 'Поставить в очередь Threads' : 'Оформить для LinkedIn';
       btn.classList.toggle('tg-btn', isTg || isTh);
       if (isTh) readyThCount();
     }
@@ -3500,7 +3540,7 @@
       }
 
       let forcedLabel = null;
-      if (rubricValue !== 'auto') {
+      if (rubricValue !== 'auto' && rubricValue !== 'none') {
         const option = [...document.getElementById('rubric-select').options].find(o => o.value === rubricValue);
         forcedLabel = option ? option.textContent : null;
       }
@@ -3511,7 +3551,7 @@
       lastRubric = rubricValue;
 
       const inEditor = isEditorOpen();
-      const busyText = forcedLabel ? 'Оформляю...' : 'Определяю рубрику...';
+      const busyText = forcedLabel || rubricValue === 'none' ? 'Оформляю...' : 'Определяю рубрику...';
       if (inEditor) {
         setEditorStatus(busyText);
         setEditorBusy(true);

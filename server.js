@@ -529,7 +529,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const c = await rubricCatalog.get();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ rubrics: c.items.map(r => ({ id: r.id, label: r.label, hashtag: r.hashtag, verbatim: r.verbatim })), source: c.source, stale: c.stale, rev: c.rev }));
+      res.end(JSON.stringify({ rubrics: c.items.map(r => ({ id: r.id, label: r.label, hashtag: r.hashtag, verbatim: r.verbatim })), known: c.known || [], source: c.source, stale: c.stale, rev: c.rev }));
     } catch (err) {
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: err.message }));
@@ -556,7 +556,11 @@ const server = http.createServer(async (req, res) => {
         let forcedLabel = null;
         let forcedHashtag = null;
         let verbatim = false;
-        if (parsedBody.rubricId && parsedBody.rubricId !== 'auto') {
+        // Три явных сценария: 'auto' (определить), id рубрики (вручную), 'none' (намеренно без рубрики: ни лейбла, ни рубричного хэштега).
+        const noRubric = parsedBody.rubricId === 'none';
+        if (noRubric) {
+          // справочник для этого сценария не нужен
+        } else if (parsedBody.rubricId && parsedBody.rubricId !== 'auto') {
           const picked = catalog.items.find(r => r.id === parsedBody.rubricId);
           if (!picked) {
             res.writeHead(409, { 'Content-Type': 'application/json' });
@@ -572,14 +576,16 @@ const server = http.createServer(async (req, res) => {
           verbatim = forcedHashtag === VOICE_HASHTAG;
         }
         const autoItems = catalog.items.filter(r => !r.verbatim);
-        if (!forcedLabel && !autoItems.length) {
+        if (!noRubric && !forcedLabel && !autoItems.length) {
           res.writeHead(409, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'В справочнике нет рубрик для автоопределения. Выбери рубрику вручную или публикуй без рубрики.' }));
           return;
         }
 
-        let systemPrompt = getRubricFormatSystemPrompt(catalog.items);
-        if (forcedLabel && forcedHashtag) {
+        // Без рубрики: если текст уже оформляли с рубрикой (смена выбора в редакторе), старый лейбл, хэштег рубрики и подпись снимаются до модели.
+        const modelInput = noRubric ? rubricsLib.stripFormattedMarks(postText, catalog.items) : postText;
+        let systemPrompt = noRubric ? getNoRubricFormatSystemPrompt() : getRubricFormatSystemPrompt(catalog.items);
+        if (!noRubric && forcedLabel && forcedHashtag) {
           systemPrompt += `\n\nВАЖНО, ПЕРЕКРЫВАЕТ ШАГ 1: пользователь уже выбрал рубрику вручную. Не пытайся определять рубрику самостоятельно, шаг 1 полностью пропускается. Используй ровно эти значения: визуальный лейбл "${forcedLabel}", хэштег "${forcedHashtag}". Дальше следуй шагу 2 как обычно.`;
           if (verbatim) systemPrompt += `\n\nСТРОГИЙ РЕЖИМ ДЛЯ ЭТОЙ РУБРИКИ: это прямая речь героя. Не меняй ни одного слова, не переставляй, не удаляй и не добавляй слов, не правь абзацы и строки (в том числе строки в квадратных скобках). Разрешено только: лейбл рубрики сверху, жирные акценты **...** вокруг уже существующих фраз, хэштег и подпись.`;
         }
@@ -595,7 +601,7 @@ const server = http.createServer(async (req, res) => {
             model: MODEL,
             max_tokens: 4096,
             system: systemPrompt,
-            messages: [{ role: 'user', content: postText }]
+            messages: [{ role: 'user', content: modelInput }]
           })
         });
 
@@ -617,10 +623,16 @@ const server = http.createServer(async (req, res) => {
           return;
         }
 
-        const text = data.content?.[0]?.text || postText;
+        let text = data.content?.[0]?.text || postText;
+        if (noRubric) text = rubricsLib.stripAddedRubricMarks(text, modelInput, catalog.items);
 
+        // rubricMode говорит, как оформлено: 'none' это намеренное отсутствие рубрики, а не неопределённая классификация.
+        // rubricId у 'auto' это то, что модель поставила в первой строке (null, если лейбла из справочника там нет).
+        const finalText = verbatim ? strictVoiceFormat(noYo(nameOutlets(text)), postText, forcedLabel, forcedHashtag) : noYo(nameOutlets(text));
+        const rubricMode = noRubric ? 'none' : (forcedLabel ? 'manual' : 'auto');
+        const rubricId = noRubric ? null : (parsedBody.rubricId && parsedBody.rubricId !== 'auto' ? parsedBody.rubricId : rubricsLib.detectRubricId(finalText, catalog.items));
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ text: verbatim ? strictVoiceFormat(noYo(nameOutlets(text)), postText, forcedLabel, forcedHashtag) : noYo(nameOutlets(text)) }));
+        res.end(JSON.stringify({ text: finalText, rubricMode, rubricId }));
 
       } catch (err) {
         console.error('rubric-format catch error:', err.message);
@@ -1844,6 +1856,39 @@ ${rubricsLib.buildHints(rubricItems.filter(r => !r.verbatim)).trimStart()}
 }
 
 
+
+// Оформление «Без рубрики»: тот же порядок и те же правила, но без выбора рубрики, лейбла и хэштега рубрики. Подпись остаётся.
+function getNoRubricFormatSystemPrompt() {
+  return `Ты оформляешь готовый Telegram пост Дмитрия Скакунова для канала t.me/skakunov_igaming. Пост уже написан и одобрен по содержанию слово в слово. Твоя задача НЕ переписывать текст, а оформить структуру, расставить акценты и добавить подпись. Пост выходит БЕЗ РУБРИКИ, это решение автора: не определяй рубрику, не добавляй ни визуальный лейбл рубрики, ни хэштег рубрики.
+
+СОБЕРИ ПОСТ СТРОГО В ЭТОМ ПОРЯДКЕ, БЕЗ ПЕРЕПИСЫВАНИЯ ФОРМУЛИРОВОК ОРИГИНАЛА:
+
+1. Заголовок — первая содержательная фраза оригинала, дословно, обернутая в жирный (**текст**). Это первая строка поста, над ней ничего нет.
+2. Остальной текст оригинала целиком, дословно, без изменения формулировок и порядка мыслей. Разбей его на короткие смысловые абзацы пустыми строками между ними, если в оригинале сейчас плотная простыня текста. Никаких символов ">" или других маркеров цитаты не использовать нигде, обычный связный текст.
+3. В большинстве абзацев, где для этого есть материал, выдели жирным одно место: содержательную фразу с конкретной цифрой, поворот мысли, самую острую формулировку абзаца. Не нужно выделять в каждом абзаце через силу, если там нет ничего сильнее общего фона, но и не экономь искусственно: если в посте 5-7 абзацев с разными мыслями, акцент должен быть в большинстве из них.
+4. Две пустые строки подряд после последнего абзаца, для визуального отступа.
+5. Отдельной строкой подпись: // D.S. //
+
+Итог по количеству выделений: ориентир 5-8 жирных акцентов на пост среднего размера, считая заголовок. Мало и бледно так же плохо, как и слишком плотно.
+
+ЖЕСТКОЕ ПРАВИЛО ПРОТИВ ГОЛЫХ ЦИФР: никогда не выделяй жирным одиночную цифру саму по себе, без слов вокруг. "**875**" отдельно это плохо. Выделяй цифру только вместе со смысловой частью фразы, которая дает ей контекст: "**875 тысяч в месяц, минус 3% за год**" или похожее по объему. Если не можешь выделить фразу с контекстом длиннее одного голого числа — не выделяй вообще, пропусти этот акцент.
+
+ЖЕСТКОЕ ПРАВИЛО ПРОТИВ ДУБЛЕЙ: если два места в разных абзацах говорят примерно одно и то же — выделяй только одно, самое сильное. Разные мысли в разных абзацах дублями не считаются, там выделять можно свободно.
+
+ЧТО ЗАПРЕЩЕНО:
+Перефразировать, сокращать, удлинять или менять порядок мыслей оригинала.
+Добавлять новые тезисы, цифры, факты которых не было в оригинале.
+Добавлять лейбл рубрики, название рубрики, эмодзи-заголовок рубрики и любой хэштег, которого не было в оригинале. Если хэштеги уже есть в тексте автора, оставь их ровно как есть.
+Использовать символ ">" где бы то ни было в тексте.
+Трогать ссылки вида [текст](https://адрес): переносить их в ответ символ в символ, не менять текст и адрес, не убирать скобки, не выделять жирным и не вставлять внутрь них акценты.
+Выделять жирным голую цифру без контекста.
+
+ЖЕСТКИЕ ПРАВИЛА, ПРИМЕНЯЮТСЯ ТОЛЬКО ЕСЛИ НАРУШЕНЫ В ОРИГИНАЛЕ:
+Ноль буквы «е» с двумя точками в теле поста, заменить на обычную «е».
+Ноль тире и дефисов как пунктуации в теле поста, переформулировать вокруг них. Подпись это исключение из этого правила, её не трогать.
+
+Верни ТОЛЬКО готовый оформленный текст поста по этой структуре. Никаких пояснений, никаких вводных фраз.`;
+}
 
 // ── Публикация в Telegram-канал: вспомогательные функции ─────────────
 

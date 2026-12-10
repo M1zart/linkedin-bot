@@ -38,7 +38,7 @@ test('встроенный снимок совпадает с прежней т�
 });
 
 test('разбор ответа VII: пустой валидный список остаётся пустым, сломанный отвергается', () => {
-  assert.deepStrictEqual(R.parseFeed({ ok: true, rev: 'a', rubrics: [] }), { items: [], rev: 'a' });
+  assert.deepStrictEqual(R.parseFeed({ ok: true, rev: 'a', rubrics: [] }), { items: [], rev: 'a', known: [] });
   assert.strictEqual(R.parseFeed({ ok: true, rubrics: [{ id: '', label: '', hashtag: '' }] }), null);
   assert.strictEqual(R.parseFeed({ rubrics: [] }), null);
   assert.strictEqual(R.parseFeed(null), null);
@@ -209,4 +209,152 @@ test('сквозной: пустой справочник VII не включа�
     const r = await fetch(base + '/api/rubric-format', { method: 'POST', headers: { 'X-Telegram-Init-Data': H.signInitData() }, body: JSON.stringify({ postText: 'Текст', rubricId: 'auto' }) });
     assert.strictEqual(r.status, 409);
   } finally { child.kill(); viiSrv.close(); capSrv.close(); }
+});
+
+
+// ── Итерация 2: «Без рубрики», подтверждение переноса своих рубрик, сохранность маркеров ──
+const ITEMS = () => R.BUILTIN.map(R.clean);
+const OUR = { label: 'Этот удивительный мир iGaming', hashtag: '#этот_удивительный_мир_igaming', desc: 'истории' };
+const KNOWN = [{ hashtags: ['#этот_удивительный_мир_igaming'], labels: ['этот удивительный мир igaming'] }];
+
+test('перенос своих рубрик: подтверждается только хэштегом и лейблом одной рубрики VII', () => {
+  assert.deepStrictEqual(R.pendingMigration([OUR], KNOWN), []);
+  assert.deepStrictEqual(R.pendingMigration([OUR], []), [OUR]);                       // ленты нет или она старая: подтвердить нечем
+  assert.deepStrictEqual(R.pendingMigration([OUR], undefined), [OUR]);
+  // хэштег есть, лейбла нет (хэштег занят другой рубрикой): не считается перенесённой
+  assert.deepStrictEqual(R.pendingMigration([{ label: 'Дубль', hashtag: '#из_практики' }], [{ hashtags: ['#из_практики'], labels: ['из практики'] }]).length, 1);
+  // хэштег и лейбл у разных рубрик: тоже нет
+  assert.strictEqual(R.pendingMigration([OUR], [{ hashtags: KNOWN[0].hashtags, labels: [] }, { hashtags: [], labels: KNOWN[0].labels }]).length, 1);
+  // регистр, ё, эмодзи и пробелы не мешают
+  assert.deepStrictEqual(R.pendingMigration([{ label: '🔥  Этот Удивительный мир iGaming', hashtag: 'Этот_удивительный_мир_iGaming' }], KNOWN), []);
+  assert.strictEqual(R.pendingMigration([OUR, { label: 'Другая', hashtag: '#другая' }], KNOWN).length, 1);
+});
+
+test('функции переноса в клиенте повторяют rubrics.js', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const a = html.indexOf('function normLabel'), b = html.indexOf('function readOldRubrics');
+  assert.ok(a > 0 && b > a);
+  const client = new Function(html.slice(a, b) + '; return { normLabel, normTag, pendingMigration };')();
+  const samples = ['🔥 СПОРНОЕ  МНЕНИЕ', 'Ёжик в тумане', 'Этот удивительный мир iGaming', '⚙️ МЕХАНИКА СПОРТСБУКА', '#Хэш_Тег', 'a_b c', ''];
+  for (const x of samples) { assert.strictEqual(client.normLabel(x), R.normLabel(x), x); assert.strictEqual(client.normTag(x), R.normTag(x), x); }
+  const cases = [[[OUR], KNOWN], [[OUR], []], [[OUR, { label: 'Другая', hashtag: '#другая' }], KNOWN], [[{ label: 'Дубль', hashtag: '#из_практики' }], [{ hashtags: ['#из_практики'], labels: ['из практики'] }]]];
+  for (const [o, k] of cases) assert.deepStrictEqual(client.pendingMigration(o, k), R.pendingMigration(o, k));
+});
+
+test('маркеры VII доходят до клиента и сохраняются в последней копии; битые отбрасываются', async () => {
+  const known = [{ id: 'a', hashtags: ['#А_ТЕСТ', ' #б '], labels: ['а тест'] }, { id: 'x', hashtags: [], labels: [] }, 'мусор', null];
+  const { c, file, clock } = mk({ body: feed([rub('a', 'A ТЕСТ', '#а_тест')], { known }) });
+  const g = await c.get();
+  assert.deepStrictEqual(g.known, [{ hashtags: ['#а_тест', '#б'], labels: ['а тест'] }]);
+  assert.deepStrictEqual(R.parseFeed({ ok: true, rubrics: [], known: 'нет' }).known, []);       // старая лента без поля
+  const down = R.createCatalog({ url: 'http://vii/feed', token: 't', cacheFile: file, fetch: fakeFetch({ throw: 'down' }), now: () => clock.t });
+  const g2 = await down.get();
+  assert.strictEqual(g2.source, 'last_good'); assert.deepStrictEqual(g2.known, g.known);        // после рестарта и недоступности VII маркеры из файла
+  assert.deepStrictEqual((await R.createCatalog({ url: '', token: '' }).get()).known, []);      // встроенный справочник подтвердить перенос не может
+});
+
+test('«Без рубрики»: добавленные моделью лейбл и хэштег рубрики снимаются, свои хэштеги автора остаются', () => {
+  const items = ITEMS();
+  const input = '**Заголовок**\n\nТекст про маржу. #моётег\n\n#из_практики';
+  const bad = '⚙️ МЕХАНИКА СПОРТСБУКА\n\n**Заголовок**\n\nТекст про маржу. #моётег\n\n#механика_спортсбука\n\n\n// D.S. //';
+  assert.strictEqual(R.stripAddedRubricMarks(bad, input, items), '**Заголовок**\n\nТекст про маржу. #моётег\n\n\n// D.S. //');
+  const clean = '**Заголовок**\n\nТекст\n\n\n// D.S. //';
+  assert.strictEqual(R.stripAddedRubricMarks(clean, 'Заголовок текст', items), clean);        // чистый ответ не меняется
+  // хэштег рубрики, который автор сам поставил в тексте отдельной строкой, не трогается
+  const own = 'Текст\n\n#инструменты';
+  assert.strictEqual(R.stripAddedRubricMarks(own + '\n\n\n// D.S. //', own, items), own + '\n\n\n// D.S. //');
+  // лейбл в первой строке снимается и в жирном виде
+  assert.strictEqual(R.stripAddedRubricMarks('**🧰 ИНСТРУМЕНТЫ**\n\nТекст\n\n\n// D.S. //', 'Текст', items), 'Текст\n\n\n// D.S. //');
+});
+
+test('«Без рубрики» для уже оформленного текста: старый лейбл, хэштег рубрики и подпись снимаются до модели', () => {
+  const items = ITEMS();
+  const formatted = '⚙️ МЕХАНИКА СПОРТСБУКА\n\n**Заголовок**\n\nТекст #моётег\n\n#механика_спортсбука\n\n\n// D.S. //';
+  assert.strictEqual(R.stripFormattedMarks(formatted, items), '**Заголовок**\n\nТекст #моётег');
+  assert.strictEqual(R.stripFormattedMarks('Обычный текст', items), 'Обычный текст');
+  assert.strictEqual(R.stripFormattedMarks('⚙️ МЕХАНИКА СПОРТСБУКА\n\n#механика_спортсбука', items), '⚙️ МЕХАНИКА СПОРТСБУКА\n\n#механика_спортсбука'.trim());   // пустой остаток: исходный текст не теряется
+});
+
+test('определение рубрики по первой строке оформленного текста', () => {
+  const items = ITEMS();
+  assert.strictEqual(R.detectRubricId('🧰 ИНСТРУМЕНТЫ\n\nТекст', items), 'instrumenty');
+  assert.strictEqual(R.detectRubricId('**🧰 ИНСТРУМЕНТЫ**\n\nТекст', items), 'instrumenty');
+  assert.strictEqual(R.detectRubricId('Просто текст', items), null);
+  assert.strictEqual(R.detectRubricId('', items), null);
+});
+
+test('сквозной: «Без рубрики» не трогает справочник и не включает резервный, ручной и автоматический режимы помечены', async () => {
+  const vii = { body: feed([rub('a', '🔥 А ТЕСТ', '#а_тест')], { known: [{ id: 'a', hashtags: ['#а_тест'], labels: ['а тест'] }] }) };
+  const viiSrv = await listen((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(vii.body)); });
+  const prompts = [], inputs = [];
+  const capSrv = await listen(async (req, res) => { const b = JSON.parse(await readBody(req)); prompts.push(b.system); inputs.push(b.messages[0].content); res.writeHead(200); res.end('{}'); });
+  const port = 39000 + Math.floor(Math.random() * 900);
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'mock-anthropic-preload.js'), path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), ANTHROPIC_API_KEY: 'x', VII_RUBRICS_URL: `http://127.0.0.1:${viiSrv.address().port}/f`, VII_RUBRICS_TOKEN: 's',
+      VII_RUBRICS_CACHE_FILE: path.join(os.tmpdir(), 'e2e-none-' + port + '.json'), MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: H.BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS: H.USER_ID, NOTION_API_KEY: '' },
+    stdio: 'ignore',
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const post = (body) => fetch(base + '/api/rubric-format', { method: 'POST', headers: { 'X-Telegram-Init-Data': H.signInitData() }, body: JSON.stringify(body) });
+  try {
+    for (let i = 0; i < 40; i++) { try { await fetch(base + '/api/rubrics'); break; } catch (e) { await sleep(150); } }
+    const list = await (await fetch(base + '/api/rubrics')).json();
+    assert.deepStrictEqual(list.known, [{ hashtags: ['#а_тест'], labels: ['а тест'] }]);
+
+    let r = await post({ postText: 'Текст поста', rubricId: 'none' });
+    assert.strictEqual(r.status, 200);
+    const j = await r.json();
+    assert.deepStrictEqual([j.rubricMode, j.rubricId], ['none', null]);
+    const p = prompts.pop();
+    assert.match(p, /БЕЗ РУБРИКИ/); assert.doesNotMatch(p, /А ТЕСТ/); assert.doesNotMatch(p, /ШАГ 1/); assert.doesNotMatch(p, /Хэштег рубрики из таблицы/);
+    assert.match(p, /\/\/ D\.S\. \/\//);                                                // подпись остаётся
+
+    // текст, оформленный раньше с рубрикой: в модель уходит без старого лейбла и хэштега рубрики
+    r = await post({ postText: '🔥 А ТЕСТ\n\n**Заг**\n\nТекст\n\n#а_тест\n\n\n// D.S. //', rubricId: 'none' });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(inputs.pop(), '**Заг**\n\nТекст');
+    const j2 = await r.json();
+    assert.doesNotMatch(j2.text, /А ТЕСТ|#а_тест/);
+
+    r = await post({ postText: 'Текст', rubricId: 'a' });
+    assert.deepStrictEqual([(await r.json()).rubricMode, 0], ['manual', 0]);
+    r = await post({ postText: '🔥 А ТЕСТ\n\nТекст', rubricId: 'auto' });
+    const ja = await r.json();
+    assert.deepStrictEqual([ja.rubricMode, ja.rubricId], ['auto', 'a']);                      // автоопределение сообщает, что поставила модель
+  } finally { child.kill(); viiSrv.close(); capSrv.close(); }
+});
+
+test('сквозной: пустой справочник VII допускает оформление «Без рубрики»', async () => {
+  const viiSrv = await listen((req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(feed([]))); });
+  const capSrv = await listen(async (req, res) => { res.writeHead(200); res.end('{}'); });
+  const port = 39000 + Math.floor(Math.random() * 900);
+  const child = spawn(process.execPath, ['--require', path.join(__dirname, 'mock-anthropic-preload.js'), path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: String(port), ANTHROPIC_API_KEY: 'x', VII_RUBRICS_URL: `http://127.0.0.1:${viiSrv.address().port}/f`, VII_RUBRICS_TOKEN: 's',
+      VII_RUBRICS_CACHE_FILE: path.join(os.tmpdir(), 'e2e-none2-' + port + '.json'), MOCK_CAPTURE_URL: `http://127.0.0.1:${capSrv.address().port}/`, TELEGRAM_BOT_TOKEN: H.BOT_TOKEN, TELEGRAM_ALLOWED_USER_IDS: H.USER_ID, NOTION_API_KEY: '' },
+    stdio: 'ignore',
+  });
+  const base = `http://127.0.0.1:${port}`;
+  const post = (rubricId) => fetch(base + '/api/rubric-format', { method: 'POST', headers: { 'X-Telegram-Init-Data': H.signInitData() }, body: JSON.stringify({ postText: 'Текст', rubricId }) });
+  try {
+    for (let i = 0; i < 40; i++) { try { await fetch(base + '/api/rubrics'); break; } catch (e) { await sleep(150); } }
+    assert.strictEqual((await post('none')).status, 200);       // справочник пуст, а оформление без рубрики работает
+    assert.strictEqual((await post('auto')).status, 409);       // автоопределять нечего, встроенный список не подставляется
+    assert.strictEqual((await post('instrumenty')).status, 409);
+  } finally { child.kill(); viiSrv.close(); capSrv.close(); }
+});
+
+test('контракт: реальный ответ ленты VII (test/vii_feed_sample.json) разбирается без потерь', () => {
+  // Файл получен из feed.build() VII: 13 рубрик Post Bot, одна на паузе (ушла из ленты, но осталась в known) и перенесённая рубрика автора.
+  const sample = JSON.parse(fs.readFileSync(path.join(__dirname, 'vii_feed_sample.json'), 'utf8'));
+  const p = R.parseFeed(sample);
+  assert.ok(p, 'лента принята');
+  assert.strictEqual(p.items.length, sample.rubrics.length); assert.strictEqual(p.items.length, 13);              // 12 из 13 исходных (одна на паузе) и рубрика автора
+  assert.ok(p.items.some(r => r.label === 'Этот удивительный мир iGaming'));
+  assert.ok(!p.items.some(r => r.id === 'zapusk-i-geo'));
+  assert.strictEqual(p.known.length, 14);
+  // рубрика на паузе всё ещё считается перенесённой, а чужой хэштег с чужим лейблом нет
+  assert.deepStrictEqual(R.pendingMigration([{ label: '🌍 ЗАПУСК И GEO', hashtag: '#запуск_geo' }, OUR], p.known), []);
+  assert.strictEqual(R.pendingMigration([{ label: 'Дубль', hashtag: '#из_практики' }], p.known).length, 1);
+  // автоопределение берёт только действующие рубрики без прямой речи
+  assert.ok(!R.buildTable(p.items).includes('ЗАПУСК И GEO')); assert.ok(R.buildTable(p.items).includes('Этот удивительный мир iGaming'));
 });
