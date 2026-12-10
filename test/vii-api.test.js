@@ -44,7 +44,7 @@ function makeEnv(opts = {}) {
       return row;
     },
     schedGet: async id => { const r = store.find(x => x.id === id); if (!r) throw new Error('нет'); return r; },
-    schedUpdate: async (id, p) => { const r = store.find(x => x.id === id); if (p.status) r.status = p.status; if (p.publishAt) r.publishAt = p.publishAt; if (p.text !== undefined) r.text = p.text; },
+    schedUpdate: async (id, p) => { const r = store.find(x => x.id === id); if (p.status) r.status = p.status; if (p.publishAt) r.publishAt = p.publishAt; if (p.text !== undefined) r.text = p.text; if (p.viiMeta !== undefined) r.viiMeta = p.viiMeta; },
     runScheduledPost: async (row) => { env.published.push(row.id); await sleep(10); row.status = 'published'; row.link = 'https://t.me/c/1'; return { status: 'published', link: row.link }; },
     schedInFlight: new Set(),
     assertPostText: t => { if (!String(t || '').trim()) throw httpError(400, 'Пустой текст'); if (t.length > 4096) throw httpError(400, 'Длиннее 4096'); return t.length; },
@@ -312,4 +312,71 @@ test('черновик мысли (статус thought_draft) не занима
   });
   assert.deepStrictEqual(env.published, [], 'планировщик Post Bot ничего не опубликовал');
   assert.strictEqual(draft.status, 'thought_draft');
+});
+
+// ── Этап D1: приоритеты и план переноса ──
+const wrow = (over = {}) => ({ id: crypto.randomUUID(), status: 'scheduled', owner: 111, link: null, error: '', text: 'Пост', publishAt: new Date(NOW + 3 * 3600000).toISOString(), viiKey: '', viiMeta: '', ...over });
+const auto = (kind, iso) => wrow({ viiKey: 'k-' + crypto.randomUUID().slice(0, 12), viiMeta: JSON.stringify({ kind, auto: true, h: 'x' }), publishAt: iso });
+
+test('D1 план: это чтение. Ничего не меняется в очереди, повтор даёт тот же план', async () => {
+  const news = auto('news', new Date(NOW + 4 * 3600000).toISOString());
+  const hand = wrow({ publishAt: new Date(NOW + 4.5 * 3600000).toISOString() });
+  const { api, env } = makeEnv({ store: [news, hand] });
+  const before = JSON.stringify(env.store);
+  await withServer(api, async call => {
+    const a = await call('POST', '/api/vii/plan', {});
+    const b = await call('POST', '/api/vii/plan', {});
+    assert.strictEqual(a.status, 200);
+    assert.strictEqual(a.json.moves.length, 1);
+    assert.strictEqual(a.json.moves[0].id, news.id);
+    assert.strictEqual(a.json.planId, b.json.planId);
+    assert.strictEqual((await call('POST', '/api/vii/plan', {}, 'wrong')).status, 403);
+  });
+  assert.strictEqual(JSON.stringify(env.store), before, 'план ничего не записывает');
+  assert.strictEqual(env.created, 0);
+});
+
+test('D1 план: напоминания канала из extraBusy и вышедшие недавно посты учитываются', async () => {
+  const news = auto('news', new Date(NOW + 2 * 3600000).toISOString());
+  const { api } = makeEnv({ store: [news] });
+  await withServer(api, async call => {
+    const empty = await call('POST', '/api/vii/plan', {});
+    assert.strictEqual(empty.json.moves.length, 0);
+    const withTask = await call('POST', '/api/vii/plan', { extraBusy: [new Date(NOW + 2.5 * 3600000).toISOString()] });
+    assert.strictEqual(withTask.json.moves.length, 1);
+    assert.strictEqual(withTask.json.moves[0].with[0].source, 'channel');
+  });
+});
+
+test('D1 очередь: у каждой записи приоритет и признак защиты, у записи не из VII приоритет высокий', async () => {
+  const news = auto('news', new Date(NOW + 5 * 3600000).toISOString());
+  const hand = wrow({ publishAt: new Date(NOW + 8 * 3600000).toISOString() });
+  const { api } = makeEnv({ store: [news, hand] });
+  await withServer(api, async call => {
+    const q = (await call('GET', '/api/vii/queue')).json.items;
+    const n = q.find(x => x.id === news.id), h = q.find(x => x.id === hand.id);
+    assert.deepStrictEqual([n.priority, n.movable], ['standard', true]);
+    assert.deepStrictEqual([h.priority, h.movable, h.protectedReason], ['high', false, 'manual']);
+  });
+});
+
+test('D1 ручной перенос защищает запись: после выбора времени вручную автоматический перенос её не двигает', async () => {
+  const news = auto('news', new Date(NOW + 4 * 3600000).toISOString());
+  const hand = wrow({ publishAt: new Date(NOW + 4.5 * 3600000).toISOString() });
+  const { api, env } = makeEnv({ store: [news, hand] });
+  await withServer(api, async call => {
+    assert.strictEqual((await call('POST', '/api/vii/plan', {})).json.moves.length, 1);
+    const target = new Date(NOW + 4 * 3600000 + 60000).toISOString();
+    const r = await call('POST', '/api/vii/queue-action', { id: news.id, action: 'reschedule', when: target });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(JSON.parse(env.store.find(x => x.id === news.id).viiMeta).auto, false);
+    const after = await call('POST', '/api/vii/plan', {});
+    assert.strictEqual(after.json.moves.length, 0, 'запись с вручную выбранным временем не двигается');
+    assert.ok(after.json.protectedConflicts.length >= 1);
+    // перенос в ближайшее окно признак автоматической записи сохраняет
+    const n2 = auto('thought', new Date(NOW + 20 * 3600000).toISOString());
+    env.store.push(n2);
+    await call('POST', '/api/vii/queue-action', { id: n2.id, action: 'reschedule', when: 'auto' });
+    assert.strictEqual(JSON.parse(env.store.find(x => x.id === n2.id).viiMeta).auto, true);
+  });
 });

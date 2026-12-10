@@ -4,6 +4,7 @@
 // Доступ только по заголовку Authorization: Bearer VII_API_SECRET (отдельный секрет, не токен бота и не секрет голосов).
 const crypto = require('crypto');
 const slots = require('./slots');
+const queuePlan = require('./queue-plan');
 
 const KEY_RE = /^[A-Za-z0-9:_.\-]{8,120}$/;
 const KINDS = ['news', 'thought', 'author', 'other'];
@@ -79,9 +80,11 @@ function createViiApi(deps) {
 
   function view(row, extra = {}) {
     const m = metaOf(row);
+    const c = queuePlan.classify(row, { inFlight: d.schedInFlight });
     return {
       id: row.id, status: row.status, publishAt: row.publishAt, local: row.publishAt ? d.formatWarsaw(row.publishAt) : '',
       kind: m.kind || null, auto: !!m.auto, key: row.viiKey || null, link: row.link || null, error: row.error || '',
+      priority: c.priority, movable: c.movable, protectedReason: c.protectedReason,
       ...extra,
     };
   }
@@ -154,6 +157,26 @@ function createViiApi(deps) {
     try { return await job; } finally { inflight.delete(key); }
   }
 
+  // ── План переноса при конфликтах (только чтение, ничего не меняет) ──
+  // Двигаются только автоматические новости и мысли; ручное время, авторские материалы и записи не из VII остаются на месте.
+  async function planState(body) {
+    const r = rules();
+    const since = new Date(now() - r.intervalMin * 60000).toISOString();
+    const rows = await d.schedQuery({ or: [
+      d.statusIs('scheduled'), d.statusIs('publishing'),
+      { and: [d.statusIs('published'), { property: 'Publish At', date: { on_or_after: since } }] },
+    ] }, 100);
+    gc();
+    const fixed = [];
+    for (const x of rows) if (x.publishAt && (x.status === 'publishing' || x.status === 'published')) fixed.push({ ms: Date.parse(x.publishAt), source: x.status });
+    for (const x of reserved) fixed.push({ ms: x.ms, source: 'recent' });
+    for (const ms of posted) fixed.push({ ms, source: 'recent' });
+    for (const e of extraOf(body)) { const ms = Date.parse(e); if (Number.isFinite(ms)) fixed.push({ ms, source: 'channel' }); }
+    return queuePlan.buildPlan(rows, fixed, { nowMs: now(), rules: r, inFlight: d.schedInFlight, formatLocal: d.formatWarsaw });
+  }
+
+  async function plan(body) { return { ok: true, ...(await planState(body || {})) }; }
+
   async function slot(body) {
     const r = rules();
     const count = Math.min(Math.max(Number(body.count) || 1, 1), 3);
@@ -202,7 +225,10 @@ function createViiApi(deps) {
         ms = Date.parse(body.when);
         if (!Number.isFinite(ms) || ms < now() + 60000 || ms > now() + 366 * 24 * 3600 * 1000) throw d.httpError(400, 'Некорректное время');
       }
-      await d.schedUpdate(row.id, { publishAt: new Date(ms).toISOString() });
+      // Время, выбранное вручную, защищает запись от автоматического переноса
+      const upd = { publishAt: new Date(ms).toISOString() };
+      if (row.viiKey && body.when !== 'auto') upd.viiMeta = JSON.stringify({ ...metaOf(row), auto: false });
+      await d.schedUpdate(row.id, upd);
       reserved.push({ ms, at: now() });
       return { ok: true, status: 'scheduled', publishAt: new Date(ms).toISOString(), local: d.formatWarsaw(new Date(ms).toISOString()) };
     });
@@ -250,6 +276,7 @@ function createViiApi(deps) {
       'POST /api/vii/edit': edit,
       'POST /api/vii/schedule': schedule,
       'POST /api/vii/slot': slot,
+      'POST /api/vii/plan': plan,
       'GET /api/vii/queue': () => queue(),
       'POST /api/vii/queue-action': queueAction,
       'GET /api/vii/thought-usage': () => ({ ok: true, ...(typeof d.thoughtUsage === 'function' ? d.thoughtUsage() : {}) }),
@@ -273,7 +300,7 @@ function createViiApi(deps) {
   }
 
   // Для /thought в самом боте: те же постановка, окна и правка, без похода через HTTP
-  return { route, noteChannelPost, schedule, slot, edit, ensureProps, busyTimes, rules, editModes: Object.keys(EDIT_MODES), _state: { inflight, recent, reserved, posted } };
+  return { route, noteChannelPost, schedule, slot, plan, edit, ensureProps, busyTimes, rules, editModes: Object.keys(EDIT_MODES), _state: { inflight, recent, reserved, posted } };
 }
 
 module.exports = { createViiApi };

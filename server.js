@@ -2335,12 +2335,13 @@ async function schedGet(id) {
   return row;
 }
 
-async function schedUpdate(id, { status, link, error, publishAt, askButton, text }) {
+async function schedUpdate(id, { status, link, error, publishAt, askButton, text, viiMeta }) {
   if (status) console.log(`schedUpdate: ${id} -> ${status}${publishAt ? ' publishAt=' + publishAt : ''}`);
   const properties = {};
   if (text !== undefined) properties.Text = { rich_text: toRichText(text) };
   if (askButton !== undefined) properties['Кнопка вопроса'] = { checkbox: !!askButton };
   if (publishAt) properties['Publish At'] = { date: { start: publishAt } };
+  if (viiMeta !== undefined) properties['Данные VII'] = { rich_text: [{ type: 'text', text: { content: String(viiMeta).slice(0, 1900) } }] };
   if (status) properties.Status = { select: { name: status } };
   if (link !== undefined) properties.Link = { url: link || null };
   if (error !== undefined) properties.Error = { rich_text: error ? toRichText(String(error).slice(0, 1800)) : [] };
