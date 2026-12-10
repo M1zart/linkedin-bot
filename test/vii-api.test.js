@@ -498,3 +498,13 @@ test('D2 применение: сбой записи на середине во�
     assert.deepStrictEqual(env.store.map(x => x.publishAt), before);
   });
 });
+
+test('D3 очередь отдаёт время создания записи отдельно от времени выхода', async () => {
+  const row = wrow({ created: '2026-12-10T10:00:00.000Z', publishAt: new Date(NOW + 5 * 3600000).toISOString() });
+  const { api } = makeEnv({ store: [row] });
+  await withServer(api, async call => {
+    const it = (await call('GET', '/api/vii/queue')).json.items[0];
+    assert.strictEqual(it.created, '2026-12-10T10:00:00.000Z');
+    assert.strictEqual(it.publishAt, row.publishAt);
+  });
+});

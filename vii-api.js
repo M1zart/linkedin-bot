@@ -86,7 +86,7 @@ function createViiApi(deps) {
     const m = metaOf(row);
     const c = queuePlan.classify(row, { inFlight: d.schedInFlight });
     return {
-      id: row.id, status: row.status, publishAt: row.publishAt, local: row.publishAt ? d.formatWarsaw(row.publishAt) : '',
+      id: row.id, status: row.status, publishAt: row.publishAt, local: row.publishAt ? d.formatWarsaw(row.publishAt) : '', created: row.created || null,
       kind: m.kind || null, auto: !!m.auto, key: row.viiKey || null, link: row.link || null, error: row.error || '',
       priority: c.priority, movable: c.movable, protectedReason: c.protectedReason,
       ...extra,

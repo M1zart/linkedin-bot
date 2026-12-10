@@ -2237,6 +2237,7 @@ function pageToRow(p) {
     owner: pr.Owner && pr.Owner.number !== undefined ? pr.Owner.number : null,
     link: (pr.Link && pr.Link.url) || null,
     edited: p.last_edited_time || null,
+    created: p.created_time || null,
     editedBy: (p.last_edited_by && p.last_edited_by.id) || null,
     error: fromRichText(pr.Error && pr.Error.rich_text),
     type: (pr.Type && pr.Type.select && pr.Type.select.name) || null,
