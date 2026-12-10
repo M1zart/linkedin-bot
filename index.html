@@ -1018,7 +1018,6 @@
       </div>
       <div class="result-actions">
         <button class="action-btn" onclick="regenerate()">🔄 Ещё раз</button>
-        <button class="action-btn" id="save-archive-btn" onclick="saveToArchive()">💾 В архив</button>
         <button class="action-btn primary" id="copy-btn" onclick="copyPost()">📋 Копировать</button>
       </div>
     </div>
@@ -1505,41 +1504,6 @@
     async function copyPost() {
       if (!lastGenerated) return;
       await copyText(lastGenerated);
-    }
-
-    async function saveToArchive() {
-      if (!lastGenerated) return;
-      const btn = document.getElementById('save-archive-btn');
-      const originalText = btn.textContent;
-      btn.textContent = 'Сохраняю...';
-      btn.disabled = true;
-
-      try {
-        const response = await fetch('/api/save-draft', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': getInitData() },
-          body: JSON.stringify({ postText: lastGenerated, topic: lastInput })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || data.error) {
-          throw new Error(data.error || 'Ошибка сохранения');
-        }
-
-        btn.textContent = '✅ Сохранено';
-        setTimeout(() => {
-          btn.textContent = originalText;
-          btn.disabled = false;
-        }, 2000);
-
-      } catch (err) {
-        btn.textContent = '❌ Ошибка';
-        setTimeout(() => {
-          btn.textContent = originalText;
-          btn.disabled = false;
-        }, 2000);
-      }
     }
 
     // ===== RUBRIC FORMAT LOGIC =====

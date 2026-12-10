@@ -152,11 +152,11 @@ test('с подписью Telegram и ID из списка все маршрут
       const before = srv.prompts.length;
       const r = await call(srv.base, url, body, init);
       if (url === '/api/cover-image') assert.strictEqual(r.status, 503, 'дошёл до обработчика: нет ключа Gemini'); // авторизация пройдена, дальше своя настройка
+      else if (url === '/api/save-draft') assert.strictEqual(r.status, 410, 'сохранение черновиков в Career Cases отключено');
       else if (url === '/api/cover-plan') assert.ok(srv.prompts.length > before, 'запрос дошёл до модели (мок отвечает не JSON, поэтому ответ обработчика 500 не ошибка защиты)');
       else assert.strictEqual(r.status, 200, `${url} → ${r.status}`);
     }
-    assert.strictEqual(srv.pages.length, 1, 'save-draft записал страницу');
-    assert.strictEqual(srv.pages[0].properties.Title.title[0].text.content, 'Тема');
+    assert.strictEqual(srv.pages.length, 0, 'в Notion ничего не записано: сохранение черновиков отключено');
     // второй разрешённый пользователь
     assert.strictEqual((await call(srv.base, '/api/rubric-format', { postText: 'Т', rubricId: 'auto' }, H.signInitData({ userId: '222' }))).status, 200);
     // справочник рубрик и страница остаются открытыми для Mini App при загрузке
@@ -205,7 +205,6 @@ test('частота: сверх лимита в час ответ 429, друг
     assert.strictEqual((await call(srv.base, '/api/rubric-format', { postText: 'Т', rubricId: 'auto' }, init)).status, 429);
     assert.strictEqual(srv.prompts.length, calls, 'модель не вызывалась');
     assert.strictEqual((await call(srv.base, '/api/rubric-format', { postText: 'Т', rubricId: 'auto' }, H.signInitData({ userId: '222' }))).status, 200);
-    assert.strictEqual((await call(srv.base, '/api/save-draft', { postText: 'Т', topic: 'Т' }, init)).status, 200);
   } finally { srv.stop(); }
 });
 

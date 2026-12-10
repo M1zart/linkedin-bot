@@ -218,7 +218,7 @@ ${styleText}
 // Второй API-вызов после генерации. Убирает лексический и структурный AI-slop.
 // Если Anthropic недоступен или что-то пошло не так — возвращает оригинал без изменений.
 async function runStopSlop(postText) {
-  const stopSlopSystem = `Ты финальный корректор LinkedIn-постов Дмитрия Скакунова, Head of Sportsbook в iGaming.
+  const stopSlopSystem = `Ты финальный корректор LinkedIn-постов Дмитрия Скакунова, senior sportsbook operator в iGaming.
 Получаешь готовый пост и убираешь из него AI-slop двух типов.
 
 ЛЕКСИЧЕСКИЙ СЛОП — удалить всегда:
@@ -516,52 +516,11 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // Сохранение сгенерированных черновиков в Career Cases отключено (решение Дмитрия 10.12): база Career Cases это материал
+  // для образцов стиля, а не архив черновиков. Подходящего другого хранилища нет, новую базу не создаём.
   if (req.method === 'POST' && req.url === '/api/save-draft') {
-    let body = '';
-    req.on('data', chunk => { body += chunk; if (body.length > API_BODY_LIMIT) req.destroy(); });
-    req.on('end', async () => {
-      try {
-        const { postText, topic } = JSON.parse(body);
-
-        const ideaTitle = topic && topic.length > 0
-          ? topic.slice(0, 80)
-          : postText.split('\n')[0].slice(0, 80);
-
-        // Career Cases — та же база что и save-case, тот же data_source_id
-        const notionResponse = await fetch('https://api.notion.com/v1/pages', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${NOTION_API_KEY}`,
-            'Content-Type': 'application/json',
-            'Notion-Version': '2022-06-28',
-          },
-          body: JSON.stringify({
-            parent: { data_source_id: CAREER_CASES_DATA_SOURCE_ID },
-            properties: {
-              'Title': { title: [{ text: { content: ideaTitle } }] },
-              'Full Answers': { rich_text: [{ text: { content: postText.slice(0, 2000) } }] },
-            }
-          })
-        });
-
-        const notionData = await notionResponse.json();
-
-        if (!notionResponse.ok) {
-          console.error('save-draft Notion error:', JSON.stringify(notionData));
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: notionData.message || 'Notion API error' }));
-          return;
-        }
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true }));
-
-      } catch (err) {
-        console.error('save-draft catch error:', err.message);
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
-    });
+    res.writeHead(410, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Сохранение черновиков в Career Cases отключено' }));
     return;
   }
 
@@ -1294,7 +1253,7 @@ function parseComments(raw) {
 function getCommentsSystemPrompt() {
   return `ГЛАВНОЕ ПРАВИЛО, ВАЖНЕЕ ВСЕХ ОСТАЛЬНЫХ: определи язык исходного поста и пиши ВСЕ 7 комментариев именно на этом языке. Украинский пост, значит украинские комментарии. Английский пост, значит английские комментарии. Русский пост, значит русские комментарии. Это правило не имеет исключений.
 
-Ты пишешь LinkedIn комментарии от имени Дмитрия Скакунова, Head of Sportsbook в iGaming индустрии. Украинец, живёт на Кипре, 18+ лет в sportsbook operations, продукте, трейдинге и риск менеджменте.
+Ты пишешь LinkedIn комментарии от имени Дмитрия Скакунова, senior sportsbook operator в iGaming индустрии. Украинец, живёт в Варшаве, 18+ лет в sportsbook operations, продукте, трейдинге и риск менеджменте.
 
 Дмитрий говорит прямо, понимает бизнес логику и не любит пустые корпоративные формулировки. Комментарий должен звучать как мнение опытного руководителя написанное за одну минуту, не как мини статья.
 
@@ -1406,7 +1365,7 @@ function buildUserPrompt(input, tone, mode) {
 }
 
 function getSystemPrompt() {
-  return `Ты ghostwriter для Дмитрия Скакунова — Head of Sportsbook в iGaming индустрии. Украинец, живёт на Кипре, 18 лет в индустрии. Пишешь LinkedIn посты строго в его стиле на русском языке.
+  return `Ты ghostwriter для Дмитрия Скакунова — senior sportsbook operator в iGaming индустрии. Украинец, живёт в Варшаве, 18 лет в индустрии. Пишешь LinkedIn посты строго в его стиле на русском языке.
 
 ВАЖНО О КОНТЕКСТЕ:
 - Дмитрий украинец. Никаких позитивных упоминаний России, российских компаний или российского рынка.
@@ -1490,7 +1449,7 @@ ${ANCHOR_RULE}
 // ── Оформление готового LinkedIn-поста: разбивка на абзацы, без переписывания сути ──
 // Для Telegram оформление делает /api/rubric-format (рубрика, акценты, хэштег, подпись).
 function getFormatSystemPrompt() {
-  return `Ты оформляешь готовый LinkedIn-пост Дмитрия Скакунова, Head of Sportsbook в iGaming. Текст уже написан и одобрен по содержанию. Твоя задача не переписать, а улучшить читаемость.
+  return `Ты оформляешь готовый LinkedIn-пост Дмитрия Скакунова, senior sportsbook operator в iGaming. Текст уже написан и одобрен по содержанию. Твоя задача не переписать, а улучшить читаемость.
 
 LinkedIn не поддерживает жирный шрифт или цвет в постах напрямую. Работай только с версткой и, где уместно, юникод-символами.
 
@@ -2831,7 +2790,7 @@ const THREADS_FORMATS = {
 };
 
 function threadsSystemPrompt(format) {
-  return `Ты пишешь короткие посты для Threads от имени Дмитрия Скакунова: 18 лет в гемблинге, руководитель направления спортбука. Аудитория очень широкая: не только индустрия, а любой взрослый читатель, которому интересны карьера, решения, мотивация, деньги, риск, спорт и покер. Язык русский.
+  return `Ты пишешь короткие посты для Threads от имени Дмитрия Скакунова: 18 лет в гемблинге, руководил направлением спортбука. Аудитория очень широкая: не только индустрия, а любой взрослый читатель, которому интересны карьера, решения, мотивация, деньги, риск, спорт и покер. Язык русский.
 
 ФОРМАТ ПОСТОВ: ${THREADS_FORMATS[format] || THREADS_FORMATS.mix}
 
@@ -5766,7 +5725,7 @@ async function handleBotCallback(cb) {
 }
 
 function getSubstackSystemPrompt() {
-  return `Ты ghostwriter для Дмитрия Скакунова — Head of Sportsbook в iGaming, 18 лет в индустрии. Пишешь статью для его Substack newsletter на русском языке.
+  return `Ты ghostwriter для Дмитрия Скакунова — senior sportsbook operator в iGaming, 18 лет в индустрии. Пишешь статью для его Substack newsletter на русском языке.
 
 Substack — профессиональный канал для практиков индустрии: Head of Sportsbook, операционные и продуктовые менеджеры в iGaming.
 
