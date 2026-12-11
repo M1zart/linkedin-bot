@@ -68,3 +68,33 @@ test('ошибка внутри интеграции не выходит нар�
   const res = await new Promise(ok => { const r = { writeHead(s) { r.s = s; }, end(b) { ok({ s: r.s, b }); } }; api.route(req, r); req.emit('end'); });
   assert.strictEqual(res.s, 500);
 });
+
+test('схема без «Ключ VII»: свойства создаются до поиска по ключу, первая постановка проходит, повтор не дублирует', async () => {
+  let patched = false, created = 0;
+  const store = [];
+  const api = createViiApi(baseDeps({
+    notionReq: async (m, p, b) => { if (m === 'PATCH' && b && b.properties && b.properties['Ключ VII']) patched = true; return {}; },
+    // Как настоящий Notion: фильтр по несуществующему свойству даёт 400
+    schedQuery: async f => {
+      const uses = JSON.stringify(f).includes('Ключ VII');
+      if (uses && !patched) throw new Error('Notion 400: Could not find property with name or id: Ключ VII');
+      if (f && f.property === 'Ключ VII') return store.filter(r => r.viiKey === f.rich_text.equals);
+      return [];
+    },
+    schedGet: async id => store.find(r => r.id === id),
+    schedCreate: async (t, i, o, a, im, extra) => { created++; const row = { id: String(created).repeat(32).slice(0, 32), text: t, publishAt: i, status: 'scheduled', owner: 1, viiKey: extra['Ключ VII'].rich_text[0].text.content, viiMeta: extra['Данные VII'].rich_text[0].text.content }; store.push(row); return row; },
+  }));
+  const call = body => new Promise(ok => {
+    const req = new (require('events'))(); req.url = '/api/vii/schedule'; req.method = 'POST'; req.headers = { authorization: 'Bearer s' };
+    const res = { writeHead(s) { res.s = s; }, end(b) { ok({ status: res.s, json: JSON.parse(b) }); } };
+    api.route(req, res); req.emit('data', JSON.stringify(body)); req.emit('end');
+  });
+  const r1 = await call({ key: 'vii:news:1:aaaa', text: 'новость', kind: 'news' });
+  assert.strictEqual(r1.status, 200, JSON.stringify(r1.json));
+  assert.strictEqual(r1.json.duplicate, false);
+  assert.strictEqual(created, 1);
+  const r2 = await call({ key: 'vii:news:1:aaaa', text: 'новость', kind: 'news' });
+  assert.strictEqual(r2.status, 200);
+  assert.strictEqual(r2.json.duplicate, true);
+  assert.strictEqual(created, 1, 'повторная постановка не создаёт вторую запись');
+});

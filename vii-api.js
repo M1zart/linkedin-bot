@@ -110,6 +110,8 @@ function createViiApi(deps) {
     const job = (async () => {
       const lockedResult = await locked(async () => {
         gc();
+        // Свойства «Ключ VII» и «Данные VII» должны существовать до поиска по ключу: фильтр по отсутствующему свойству Notion отклоняет (400)
+        await ensureProps();
         const cached = recent.get(key);
         let found = cached ? cached.row : await findByKey(key); // сбой чтения очереди: ошибка, не повторное создание
         // Запись из памяти могла уже измениться (отменена, опубликована): показываем её фактическое состояние
@@ -119,7 +121,6 @@ function createViiApi(deps) {
           if (m.h && m.h !== hash) throw d.httpError(409, 'Этот ключ уже использован для другого текста. Нужен новый ключ.');
           return { row: found, duplicate: true };
         }
-        await ensureProps();
         const r = rules();
         let ms, conflicts = [];
         if (when === 'now') ms = now();
