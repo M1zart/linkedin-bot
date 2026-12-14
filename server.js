@@ -1994,27 +1994,8 @@ function verifyTelegramInitData(initData) {
   return { ok: true, userId: String(user.id) };
 }
 
-// Гиперссылка в тексте поста: [текст](https://адрес). Адрес только http(s) или tg://, без пробелов и кавычек
-const MD_LINK_RE = /\[([^\[\]\n]+?)\]\(\s*((?:https?:\/\/|tg:\/\/)[^\s()"<>]+(?:\([^\s()"<>]*\)[^\s()"<>]*)*)\s*\)/g;
-
-// Жирный из **текст** и ссылки из [текст](адрес) в HTML-теги Telegram; всё остальное экранируется, чтобы <, > и & в посте не ломали разметку
-function toTelegramHtml(md) {
-  const escaped = md.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  // Ссылки первыми: после экранирования & в адресе уже &amp;, это то, что нужно внутри href
-  return escaped
-    .replace(MD_LINK_RE, (_, label, url) => `<a href="${url}">${label}</a>`)
-    .replace(/\*\*([^\n]+?)\*\*/g, '<b>$1</b>');
-}
-
-// Текст без разметки: на случай, если Telegram разметку не принял. Ссылка остаётся видимой: «текст (адрес)»
-function stripPostMarkup(text) {
-  return String(text).replace(MD_LINK_RE, '$1 ($2)').replace(/\*\*/g, '');
-}
-
-// Длина текста, которую считает Telegram (после разбора разметки)
-function visibleLength(html) {
-  return html.replace(/<\/?(?:b|a)(?: href="[^"]*")?>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').length;
-}
+// Разметка постов Telegram (жирный, курсив, подчёркивание, зачёркивание, цитаты, списки, ссылки): отдельный модуль, тот же текст функций используется в предпросмотре Студии VII
+const { MD_LINK_RE, toTelegramHtml, stripPostMarkup, visibleLength } = require('./post-format');
 
 function channelLink(messageId) {
   const id = String(TELEGRAM_CHANNEL_ID);
