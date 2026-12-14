@@ -269,6 +269,20 @@ test('правка: один вызов модели, режим попадае�
   });
 });
 
+test('правка: режим format только про структуру, правила про термины попадают в промпт', async () => {
+  const { deps } = makeEnv();
+  const calls = [];
+  deps.aiEdit = async (system, user) => { calls.push({ system, user }); return { text: 'Текст', usage: { input_tokens: 10, output_tokens: 5 } }; };
+  const api = createViiApi(deps);
+  await withServer(api, async call => {
+    const r = await call('POST', '/api/vii/edit', { text: 'Исходный текст', mode: 'format' });
+    assert.strictEqual(r.status, 200);
+    assert.match(calls[0].system, /ОФОРМИТЬ ПОСТ/);
+    assert.match(calls[0].system, /формулировки и знаки препинания автора не менять/);
+    assert.match(calls[0].system, /английские сокращения/);
+  });
+});
+
 test('правка: плохой режим, пустой и слишком длинный текст, нет ключа модели, сбой модели; без секрета 403 и модель не вызывается', async () => {
   const { deps } = makeEnv();
   let n = 0;
