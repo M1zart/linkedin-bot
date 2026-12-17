@@ -1996,6 +1996,7 @@ function verifyTelegramInitData(initData) {
 
 // Разметка постов Telegram (жирный, курсив, подчёркивание, зачёркивание, цитаты, списки, ссылки): отдельный модуль, тот же текст функций используется в предпросмотре Студии VII
 const { MD_LINK_RE, toTelegramHtml, stripPostMarkup, visibleLength } = require('./post-format');
+const postParts = require('./post-parts');   // длинные публикации из нескольких сообщений (одна запись очереди, прогресс отправки)
 
 function channelLink(messageId) {
   const id = String(TELEGRAM_CHANNEL_ID);
@@ -2062,22 +2063,62 @@ async function sendPhotoToChannel(photo, captionText, askButton = false) {
 // Короткий пост с картинкой уходит одним сообщением, длинный: сначала картинка, потом текст.
 function assertPostText(text) {
   if (typeof text !== 'string' || !text.trim()) throw httpError(400, 'Пустой текст поста');
-  const len = visibleLength(toTelegramHtml(text));
-  if (len > 4096) throw httpError(400, `Пост длиннее лимита Telegram: ${len} из 4096 символов`);
-  return len;
+  // Один пост или части длинной публикации (маркер PART_MARK): каждая часть проверяется отдельно, одно сообщение Telegram не длиннее 4096
+  return postParts.assertParts(postParts.splitParts(text), p => visibleLength(toTelegramHtml(p)), httpError);
 }
 
-async function publishToChannel(text, imageDataUrl, askButton = false) {
-  const len = assertPostText(text);
+function parseImageDataUrl(imageDataUrl) {
+  const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(imageDataUrl);
+  if (!m) throw httpError(400, 'Картинка должна быть PNG или JPEG в виде data URL');
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > 10 * 1024 * 1024) throw httpError(400, 'Картинка больше 10 МБ');
+  return { buf, mime: `image/${m[1]}`, ext: m[1] === 'jpeg' ? 'jpg' : 'png' };
+}
 
-  let photo = null;
-  if (imageDataUrl) {
-    const m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(imageDataUrl);
-    if (!m) throw httpError(400, 'Картинка должна быть PNG или JPEG в виде data URL');
-    const buf = Buffer.from(m[2], 'base64');
-    if (buf.length > 10 * 1024 * 1024) throw httpError(400, 'Картинка больше 10 МБ');
-    photo = { buf, mime: `image/${m[1]}`, ext: m[1] === 'jpeg' ? 'jpg' : 'png' };
+// Первая часть длинной публикации: те же правила картинки, что у обычного поста (подпись до 1024, до 4000 одним сообщением с картинкой сверху,
+// иначе фото и текст). Кнопка вопроса вешается только на последнюю часть, поэтому здесь её нет. Если фото вышло, а текст нет, ошибка несёт id вышедших сообщений.
+async function sendFirstPart(text, photo) {
+  const len = visibleLength(toTelegramHtml(text));
+  const captionFits = !!photo && len <= 1024;
+  const singleUrl = photo && !captionFits && len <= 4000 && process.env.TG_SINGLE_POST !== 'off' ? hostTmpImage(photo) : null;
+  const ids = [];
+  try {
+    if (singleUrl) { ids.push((await sendTextToChannel(text, false, singleUrl)).message_id); return ids; }
+    if (photo) ids.push((await sendPhotoToChannel(photo, captionFits ? text : null, false)).message_id);
+    if (!captionFits) ids.push((await sendTextToChannel(text, false)).message_id);
+    return ids;
+  } catch (e) {
+    const err = new Error(friendlyTelegramError(e.message));
+    if (ids.length) err.sentIds = ids.slice();
+    throw err;
   }
+}
+
+// Длинная публикация: части по очереди, прогресс сохраняет opts.onProgress, продолжение с opts.sent
+async function publishPartsToChannel(parts, imageDataUrl, askButton, opts) {
+  postParts.assertParts(parts, p => visibleLength(toTelegramHtml(p)), httpError);
+  const progress = postParts.progressOf({ sent: opts.sent, photoOnly: opts.photoOnly });
+  const photo = imageDataUrl && progress.sent.length === 0 ? parseImageDataUrl(imageDataUrl) : null;
+  const textSender = async (t, ask) => {
+    try { return (await sendTextToChannel(t, ask)).message_id; } catch (e) { throw new Error(friendlyTelegramError(e.message)); }
+  };
+  const res = await postParts.publishParts({
+    parts, progress, photo, askButton,
+    sendFirst: sendFirstPart,
+    sendText: textSender,
+    sendRest: async (t) => [await textSender(t, false)],
+    onProgress: opts.onProgress,
+  });
+  viiApi.noteChannelPost();
+  return { ok: true, messageIds: res.messageIds, link: channelLink(res.messageIds[0]), withImage: !!imageDataUrl, parts: res.parts, sent: res.sent };
+}
+
+async function publishToChannel(text, imageDataUrl, askButton = false, opts = {}) {
+  const len = assertPostText(text);
+  const parts = postParts.splitParts(text);
+  if (parts.length > 1) return publishPartsToChannel(parts, imageDataUrl, askButton, opts);
+
+  const photo = imageDataUrl ? parseImageDataUrl(imageDataUrl) : null;
 
   const captionFits = !!photo && len <= 1024;
   const ids = [];
@@ -2367,9 +2408,18 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
     // Сначала метка «публикуется»: если дальше что-то оборвётся, пост не уйдёт в канал повторно
     await schedUpdate(row.id, { status: 'publishing' });
     let result;
+    // Длинная публикация из нескольких частей: прогресс лежит в «Данные VII» (id вышедших сообщений), повтор продолжает с неотправленной части
+    const rowMeta = (() => { try { return JSON.parse(row.viiMeta || '{}') || {}; } catch { return {}; } })();
+    const multi = postParts.splitParts(row.text).length > 1;
+    const prior = postParts.progressOf(rowMeta);
+    const metaJson = p => {
+      const j = JSON.stringify({ ...rowMeta, sent: p.sent, photoOnly: !!p.photoOnly, total: p.total });
+      if (j.length > 1800) throw new Error('Прогресс отправки не помещается в запись очереди');
+      return j;
+    };
     try {
       let imageDataUrl = null;
-      if (row.imageUrl) {
+      if (row.imageUrl && (!multi || prior.sent.length === 0)) {
         // Ссылка на файл в Notion живет около часа, поэтому качаем картинку прямо перед публикацией
         const r = await fetch(row.imageUrl);
         if (!r.ok) throw new Error(`Не удалось достать картинку из очереди (HTTP ${r.status}). Пост не опубликован`);
@@ -2377,10 +2427,18 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
         const isPng = buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50;
         imageDataUrl = `data:image/${isPng ? 'png' : 'jpeg'};base64,${buf.toString('base64')}`;
       }
-      result = await publishToChannel(row.text, imageDataUrl, row.askButton);
+      result = await publishToChannel(row.text, imageDataUrl, row.askButton, multi
+        ? { sent: prior.sent, photoOnly: prior.photoOnly, onProgress: p => schedUpdate(row.id, { viiMeta: metaJson(p) }) }
+        : {});
     } catch (e) {
-      const msg = scrubToken(e.message);
-      await schedUpdate(row.id, { status: 'failed', error: msg }).catch(() => {});
+      let msg = scrubToken(e.message);
+      const upd = { status: 'failed' };
+      if (e.partial) {
+        msg = `Опубликовано частей: ${e.partial.done} из ${e.partial.total}. ${msg}. Повтор продолжит с неотправленной части, вышедшие не дублируются`;
+        try { upd.viiMeta = metaJson(e.partial); } catch { /* прогресс уже записан после каждой части */ }
+      }
+      upd.error = msg;
+      await schedUpdate(row.id, upd).catch(() => {});
       if (notify) await notifyOwner(row, `❌ Не удалось опубликовать запланированный пост:\n${msg}\n\n${shortPreview(row.text)}`);
       return { status: 'failed', error: msg };
     }

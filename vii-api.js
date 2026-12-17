@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 const slots = require('./slots');
 const queuePlan = require('./queue-plan');
+const postParts = require('./post-parts');
 
 const KEY_RE = /^[A-Za-z0-9:_.\-]{8,120}$/;
 const KINDS = ['news', 'thought', 'author', 'other'];
@@ -65,6 +66,14 @@ function createViiApi(deps) {
   }
 
   // Занятое время: очередь Notion (запланированные, публикуются, недавно вышедшие), свежие резервы, публикации этого процесса, внешнее от VII
+  // Длинная публикация из нескольких частей: сколько частей, сколько вышло и id всех вышедших сообщений (VII по ним связывает части в аналитике)
+  function partsView(row, m) {
+    const total = row.text ? postParts.splitParts(row.text).length : 0;
+    if (total < 2) return {};
+    const prog = postParts.progressOf(m);
+    return { parts: total, partsSent: prog.sent.filter((a, i) => a.length && !(i === 0 && prog.photoOnly)).length, messageIds: postParts.flatIds(prog), partMessages: prog.sent };
+  }
+
   async function busyTimes(extra) {
     const r = rules();
     const since = new Date(now() - r.intervalMin * 60000).toISOString();
@@ -88,6 +97,7 @@ function createViiApi(deps) {
     return {
       id: row.id, status: row.status, publishAt: row.publishAt, local: row.publishAt ? d.formatWarsaw(row.publishAt) : '', created: row.created || null,
       kind: m.kind || null, auto: !!m.auto, key: row.viiKey || null, link: row.link || null, error: row.error || '',
+      ...partsView(row, m),
       priority: c.priority, movable: c.movable, protectedReason: c.protectedReason,
       ...extra,
     };
@@ -119,7 +129,8 @@ function createViiApi(deps) {
         if (found) {
           const m = metaOf(found);
           if (m.h && m.h !== hash) throw d.httpError(409, 'Этот ключ уже использован для другого текста. Нужен новый ключ.');
-          return { row: found, duplicate: true };
+          // Длинная публикация оборвалась на середине: тот же ключ продолжает с неотправленной части, вышедшие не дублируются
+          return { row: found, duplicate: true, resume: found.status === 'failed' && postParts.hasProgress(m) };
         }
         const r = rules();
         let ms, conflicts = [];
@@ -147,9 +158,14 @@ function createViiApi(deps) {
       });
       let { row } = lockedResult;
       let out = view(row, { duplicate: lockedResult.duplicate, conflicts: lockedResult.conflicts || [] });
+      // После публикации длинной записи перечитываем её: в ответе нужны id вышедших сообщений и число частей
+      const withParts = async (o) => { const fresh = await d.schedGet(row.id).catch(() => null); return fresh ? { ...o, ...partsView(fresh, metaOf(fresh)) } : o; };
       if (lockedResult.immediate && !lockedResult.duplicate) {
         const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
-        out = { ...out, status: r.status, link: r.link || null, error: r.error || '' };
+        out = await withParts({ ...out, status: r.status, link: r.link || null, error: r.error || '' });
+      } else if (lockedResult.resume && !d.schedInFlight.has(row.id)) {
+        const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
+        out = await withParts({ ...out, status: r.status, link: r.link || null, error: r.error || '' });
       } else if (lockedResult.duplicate && row.status === 'scheduled' && when === 'now' && Date.parse(row.publishAt) <= now() + 60000 && !d.schedInFlight.has(row.id)) {
         // Повтор «сейчас» после обрыва: запись создана, публикация могла не начаться. Если метка осталась scheduled, довести до конца
         const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
@@ -265,7 +281,8 @@ function createViiApi(deps) {
     let row;
     try { row = await d.schedGet(id); } catch { throw d.httpError(404, 'Запись не найдена или очередь недоступна'); }
     if (String(row.owner) !== String(d.ownerId())) throw d.httpError(403, 'Запись принадлежит не владельцу канала');
-    if (row.status !== 'scheduled') throw d.httpError(409, `Запись уже не в очереди: ${row.status}`);
+    const resumable = action === 'publish' && row.status === 'failed' && postParts.hasProgress(metaOf(row));
+    if (row.status !== 'scheduled' && !resumable) throw d.httpError(409, `Запись уже не в очереди: ${row.status}`);
     if (d.schedInFlight.has(row.id)) throw d.httpError(409, 'Запись публикуется прямо сейчас');
     if (action === 'cancel') { await d.schedUpdate(row.id, { status: 'cancelled' }); return { ok: true, status: 'cancelled' }; }
     if (action === 'edit') { d.assertPostText(body.text); await d.schedUpdate(row.id, { text: body.text }); return { ok: true, status: 'scheduled' }; }

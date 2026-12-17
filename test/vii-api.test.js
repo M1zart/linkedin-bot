@@ -522,3 +522,78 @@ test('D3 очередь отдаёт время создания записи о
     assert.strictEqual(it.publishAt, row.publishAt);
   });
 });
+
+// ── Длинная публикация из нескольких частей: одна запись, продолжение с неотправленной части ──
+
+const { PART_MARK } = require('../post-parts');
+const multiText = ['Первая часть текста', 'Вторая часть текста', 'Третья часть текста'].join(`\n\n${PART_MARK}\n\n`);
+
+test('части: одна запись очереди и одно время на всю публикацию, число частей в ответе', async () => {
+  const { env, api } = makeEnv();
+  const r = await schedule(api, body({ text: multiText }));
+  assert.strictEqual(env.created, 1);
+  assert.strictEqual(r.status, 'scheduled');
+  assert.strictEqual(r.parts, 3);
+  assert.strictEqual(r.partsSent, 0);
+});
+
+test('части: обрыв на середине, тот же ключ продолжает с неотправленной части и не создаёт вторую запись', async () => {
+  const { env, deps, api } = makeEnv();
+  let runs = 0;
+  deps.runScheduledPost = async (row) => {
+    runs++;
+    const meta = JSON.parse(row.viiMeta);
+    if (runs === 1) { row.status = 'failed'; row.error = 'Опубликовано частей: 1 из 3'; row.viiMeta = JSON.stringify({ ...meta, sent: [[501]], total: 3 }); return { status: 'failed', error: row.error }; }
+    assert.deepStrictEqual(meta.sent, [[501]], 'продолжение видит прогресс прошлой попытки');
+    row.status = 'published'; row.link = 'https://t.me/c/1/501'; row.viiMeta = JSON.stringify({ ...meta, sent: [[501], [502], [503]], total: 3 });
+    return { status: 'published', link: row.link };
+  };
+  const api2 = createViiApi(deps);
+  const first = await schedule(api2, body({ text: multiText, when: 'now' }));
+  assert.strictEqual(first.status, 'failed');
+  assert.strictEqual(first.partsSent, 1);
+  assert.deepStrictEqual(first.messageIds, [501]);
+  const again = await schedule(api2, body({ text: multiText, when: 'now' }));
+  assert.strictEqual(again.status, 'published');
+  assert.strictEqual(again.duplicate, true);
+  assert.deepStrictEqual(again.messageIds, [501, 502, 503]);
+  assert.strictEqual(again.partsSent, 3);
+  assert.strictEqual(env.created, 1, 'запись одна');
+  assert.strictEqual(runs, 2);
+});
+
+test('части: повтор любым способом (в очередь, на время) после обрыва тоже продолжает, а не дублирует', async () => {
+  const { env, deps } = makeEnv();
+  let runs = 0;
+  deps.runScheduledPost = async (row) => {
+    runs++;
+    const meta = JSON.parse(row.viiMeta);
+    if (runs === 1) { row.status = 'failed'; row.viiMeta = JSON.stringify({ ...meta, sent: [[7], [8]], total: 3 }); return { status: 'failed', error: 'x' }; }
+    row.status = 'published'; row.viiMeta = JSON.stringify({ ...meta, sent: [[7], [8], [9]], total: 3 }); return { status: 'published', link: 'l' };
+  };
+  const api = createViiApi(deps);
+  await schedule(api, body({ text: multiText, when: 'now' }));
+  const again = await schedule(api, body({ text: multiText, when: 'auto' }));
+  assert.strictEqual(again.status, 'published');
+  assert.strictEqual(env.created, 1);
+});
+
+test('части: ручное «Опубликовать сейчас» продолжает оборванную запись, запись без прогресса остаётся недоступной', async () => {
+  const { env, deps } = makeEnv();
+  const api = createViiApi(deps);
+  await schedule(api, body({ text: multiText }));
+  const row = env.store[0];
+  deps.runScheduledPost = async (r) => { r.status = 'published'; r.link = 'l'; return { status: 'published', link: 'l' }; };
+  row.status = 'failed'; row.viiMeta = JSON.stringify({ ...JSON.parse(row.viiMeta), sent: [[1]], total: 3 });
+  await withServer(api, async call => {
+    const ok = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.json.status, 'published');
+    row.status = 'failed'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x' });          // сбой без прогресса: как раньше, нельзя
+    const no = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
+    assert.strictEqual(no.status, 409);
+    row.status = 'failed'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x', sent: [[1]] });
+    const cancel = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'cancel' });
+    assert.strictEqual(cancel.status, 409, 'отменять частично вышедшую запись нельзя');
+  });
+});
