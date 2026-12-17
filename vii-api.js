@@ -76,7 +76,7 @@ function createViiApi(deps) {
     const total = row.text ? postParts.splitParts(row.text).length : 0;
     if (total < 2) return {};
     const prog = postParts.progressOf(m);
-    return { parts: total, partsSent: prog.sent.filter((a, i) => a.length && !(i === 0 && prog.photoOnly)).length, messageIds: postParts.flatIds(prog), partMessages: prog.sent };
+    return { parts: total, partsSent: prog.sent.filter((a, i) => a.length && !(i === 0 && prog.photoOnly)).length, messageIds: postParts.flatIds(prog), partMessages: prog.sent, uncertainPart: prog.pending === null ? null : prog.pending + 1 };
   }
 
   async function busyTimes(extra) {
@@ -135,7 +135,7 @@ function createViiApi(deps) {
           const m = metaOf(found);
           if (m.h && m.h !== hash) throw d.httpError(409, 'Этот ключ уже использован для другого текста. Нужен новый ключ.');
           // Длинная публикация оборвалась на середине: тот же ключ продолжает с неотправленной части, вышедшие не дублируются
-          return { row: found, duplicate: true, resume: found.status === 'failed' && resumableParts(found, m) };
+          return { row: found, duplicate: true, resume: found.status === 'failed' && resumableParts(found, m) && postParts.progressOf(m).pending === null };
         }
         const r = rules();
         let ms, conflicts = [];
@@ -292,6 +292,27 @@ function createViiApi(deps) {
     if (action === 'cancel') { await d.schedUpdate(row.id, { status: 'cancelled' }); return { ok: true, status: 'cancelled' }; }
     if (action === 'edit') { d.assertPostText(body.text); await d.schedUpdate(row.id, { text: body.text }); return { ok: true, status: 'scheduled' }; }
     if (action === 'publish') {
+      // Результат отправки одной из частей неизвестен: вслепую не повторяем, нужно решение автора после проверки канала
+      const prog = postParts.progressOf(metaOf(row));
+      if (row.status === 'failed' && prog.pending !== null) {
+        const n = prog.pending + 1;
+        if (body.resolve !== 'not_sent' && body.resolve !== 'sent') {
+          throw d.httpError(409, `Результат отправки части ${n} неизвестен: она могла выйти в канал. Проверь канал и подтверди: resolve = not_sent (части в канале нет) или sent с messageId (часть вышла)`);
+        }
+        const m = { ...metaOf(row), pending: null };
+        if (body.resolve === 'sent') {
+          const mid = Number(body.messageId);
+          if (!Number.isInteger(mid) || mid <= 0) throw d.httpError(400, 'Для sent нужен messageId сообщения в канале');
+          const sent = prog.sent.map(a => a.slice());
+          if (prog.photoOnly && sent.length) { sent[0].push(mid); m.photoOnly = false; }
+          else sent[prog.pending] = [mid];
+          m.sent = sent;
+        }
+        const j = JSON.stringify(m);
+        if (j.length > 1800) throw d.httpError(400, 'Прогресс не помещается в запись очереди');
+        await d.schedUpdate(row.id, { viiMeta: j });
+        row.viiMeta = j;
+      }
       const r = await d.runScheduledPost(row, { checkStale: false, notify: false });
       if (r.status === 'busy') throw d.httpError(409, 'Запись уже публикуется');
       if (r.status !== 'published') throw d.httpError(502, `Не удалось опубликовать: ${r.error}`);

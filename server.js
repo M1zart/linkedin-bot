@@ -1951,7 +1951,12 @@ async function tgApi(method, payload, isForm = false) {
     ? { method: 'POST', body: payload }
     : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const data = await resp.json().catch(() => null);
-  if (!data || !data.ok) throw new Error((data && data.description) || `HTTP ${resp.status}`);
+  if (!data || !data.ok) {
+    const err = new Error((data && data.description) || `HTTP ${resp.status}`);
+    // Telegram ответил отказом 4xx: сообщения нет. Любой другой сбой (обрыв, таймаут, 5xx, непонятный ответ): результат неизвестен
+    err.telegramRejected = !!data && data.ok === false && Number(data.error_code) >= 400 && Number(data.error_code) < 500;
+    throw err;
+  }
   return data.result;
 }
 
@@ -2089,6 +2094,7 @@ async function sendFirstPart(text, photo) {
     return ids;
   } catch (e) {
     const err = new Error(friendlyTelegramError(e.message));
+    err.uncertain = !e.telegramRejected;
     if (ids.length) err.sentIds = ids.slice();
     throw err;
   }
@@ -2097,10 +2103,10 @@ async function sendFirstPart(text, photo) {
 // Длинная публикация: части по очереди, прогресс сохраняет opts.onProgress, продолжение с opts.sent
 async function publishPartsToChannel(parts, imageDataUrl, askButton, opts) {
   postParts.assertParts(parts, p => visibleLength(toTelegramHtml(p)), httpError);
-  const progress = postParts.progressOf({ sent: opts.sent, photoOnly: opts.photoOnly });
+  const progress = postParts.progressOf({ sent: opts.sent, photoOnly: opts.photoOnly, pending: opts.pending });
   const photo = imageDataUrl && progress.sent.length === 0 ? parseImageDataUrl(imageDataUrl) : null;
   const textSender = async (t, ask) => {
-    try { return (await sendTextToChannel(t, ask)).message_id; } catch (e) { throw new Error(friendlyTelegramError(e.message)); }
+    try { return (await sendTextToChannel(t, ask)).message_id; } catch (e) { throw Object.assign(new Error(friendlyTelegramError(e.message)), { uncertain: !e.telegramRejected }); }
   };
   const res = await postParts.publishParts({
     parts, progress, photo, askButton,
@@ -2413,7 +2419,7 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
     const multi = postParts.splitParts(row.text).length > 1;
     const prior = postParts.progressOf(rowMeta);
     const metaJson = p => {
-      const j = JSON.stringify({ ...rowMeta, sent: p.sent, photoOnly: !!p.photoOnly, total: p.total });
+      const j = JSON.stringify({ ...rowMeta, sent: p.sent, photoOnly: !!p.photoOnly, total: p.total, pending: Number.isInteger(p.pending) && p.pending >= 0 ? p.pending : null });
       if (j.length > 1800) throw new Error('Прогресс отправки не помещается в запись очереди');
       return j;
     };
@@ -2428,13 +2434,15 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
         imageDataUrl = `data:image/${isPng ? 'png' : 'jpeg'};base64,${buf.toString('base64')}`;
       }
       result = await publishToChannel(row.text, imageDataUrl, row.askButton, multi
-        ? { sent: prior.sent, photoOnly: prior.photoOnly, onProgress: p => schedUpdate(row.id, { viiMeta: metaJson(p) }) }
+        ? { sent: prior.sent, photoOnly: prior.photoOnly, pending: prior.pending, onProgress: p => schedUpdate(row.id, { viiMeta: metaJson(p) }) }
         : {});
     } catch (e) {
       let msg = scrubToken(e.message);
       const upd = { status: 'failed' };
       if (e.partial) {
-        msg = `Опубликовано частей: ${e.partial.done} из ${e.partial.total}. ${msg}. Повтор продолжит с неотправленной части, вышедшие не дублируются`;
+        msg = e.partial.uncertain
+          ? `Опубликовано частей: ${e.partial.done} из ${e.partial.total}. ${msg}. Автоматического повтора нет: сначала проверь канал и скажи, вышла ли часть`
+          : `Опубликовано частей: ${e.partial.done} из ${e.partial.total}. ${msg}. Повтор продолжит с неотправленной части, вышедшие не дублируются`;
         try { upd.viiMeta = metaJson(e.partial); } catch { /* прогресс уже записан после каждой части */ }
       }
       upd.error = msg;

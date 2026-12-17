@@ -601,3 +601,32 @@ test('части: ручное «Опубликовать сейчас» про�
     assert.strictEqual(cancel.status, 409, 'отменять частично вышедшую запись нельзя');
   });
 });
+
+test('части: результат отправки неизвестен: повтор и ручная публикация заблокированы до решения автора', async () => {
+  const { env, deps } = makeEnv();
+  const api = createViiApi(deps);
+  await schedule(api, body({ text: multiText }));
+  const row = env.store[0];
+  let runs = 0;
+  deps.runScheduledPost = async (r) => { runs++; r.status = 'published'; r.link = 'l'; return { status: 'published', link: 'l' }; };
+  row.status = 'failed'; row.viiMeta = JSON.stringify({ ...JSON.parse(row.viiMeta), sent: [[1]], total: 3, pending: 1 });
+  const same = await schedule(api, body({ text: multiText }));                       // тот же ключ: запись возвращается, но не продолжается
+  assert.strictEqual(same.duplicate, true);
+  assert.strictEqual(runs, 0, 'повторный запрос с тем же ключом ничего не отправил');
+  assert.strictEqual(same.uncertainPart, 2);
+  await withServer(api, async call => {
+    const blocked = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
+    assert.strictEqual(blocked.status, 409);
+    assert.strictEqual(runs, 0);
+    const noId = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish', resolve: 'sent' });
+    assert.strictEqual(noId.status, 400);
+    const ok = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish', resolve: 'not_sent' });
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(runs, 1);
+    assert.strictEqual(JSON.parse(row.viiMeta).pending, null);
+    row.status = 'failed'; row.viiMeta = JSON.stringify({ sent: [[1]], total: 3, pending: 1 });
+    const sent = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish', resolve: 'sent', messageId: 555 });
+    assert.strictEqual(sent.status, 200);
+    assert.deepStrictEqual(JSON.parse(row.viiMeta).sent, [[1], [555]]);
+  });
+});
