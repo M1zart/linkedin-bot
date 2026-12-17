@@ -589,9 +589,13 @@ test('части: ручное «Опубликовать сейчас» про�
     const ok = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
     assert.strictEqual(ok.status, 200);
     assert.strictEqual(ok.json.status, 'published');
-    row.status = 'failed'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x' });          // сбой без прогресса: как раньше, нельзя
+    row.status = 'failed'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x' });          // многочастная запись без записанного прогресса тоже продолжается
+    const multi = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
+    assert.strictEqual(multi.status, 200);
+    row.status = 'failed'; row.text = 'Один обычный пост'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x' });   // однокомпонентная запись без прогресса: как раньше, нельзя
     const no = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'publish' });
     assert.strictEqual(no.status, 409);
+    row.text = multiText;
     row.status = 'failed'; row.viiMeta = JSON.stringify({ kind: 'news', h: 'x', sent: [[1]] });
     const cancel = await call('POST', '/api/vii/queue-action', { id: row.id, action: 'cancel' });
     assert.strictEqual(cancel.status, 409, 'отменять частично вышедшую запись нельзя');

@@ -15,6 +15,11 @@ const RESERVE_TTL_MS = 3 * 60 * 1000;
 
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
 
+// Оборванная запись из нескольких частей продолжается всегда: если прогресс не записался, повтор отправит первую часть, а записанные части не дублируются
+function resumableParts(row, m) {
+  return postParts.hasProgress(m) || postParts.splitParts(String(row.text || '')).length > 1;
+}
+
 function createViiApi(deps) {
   const d = deps;
   const now = d.now || (() => Date.now());
@@ -130,7 +135,7 @@ function createViiApi(deps) {
           const m = metaOf(found);
           if (m.h && m.h !== hash) throw d.httpError(409, 'Этот ключ уже использован для другого текста. Нужен новый ключ.');
           // Длинная публикация оборвалась на середине: тот же ключ продолжает с неотправленной части, вышедшие не дублируются
-          return { row: found, duplicate: true, resume: found.status === 'failed' && postParts.hasProgress(m) };
+          return { row: found, duplicate: true, resume: found.status === 'failed' && resumableParts(found, m) };
         }
         const r = rules();
         let ms, conflicts = [];
@@ -281,7 +286,7 @@ function createViiApi(deps) {
     let row;
     try { row = await d.schedGet(id); } catch { throw d.httpError(404, 'Запись не найдена или очередь недоступна'); }
     if (String(row.owner) !== String(d.ownerId())) throw d.httpError(403, 'Запись принадлежит не владельцу канала');
-    const resumable = action === 'publish' && row.status === 'failed' && postParts.hasProgress(metaOf(row));
+    const resumable = action === 'publish' && row.status === 'failed' && resumableParts(row, metaOf(row));
     if (row.status !== 'scheduled' && !resumable) throw d.httpError(409, `Запись уже не в очереди: ${row.status}`);
     if (d.schedInFlight.has(row.id)) throw d.httpError(409, 'Запись публикуется прямо сейчас');
     if (action === 'cancel') { await d.schedUpdate(row.id, { status: 'cancelled' }); return { ok: true, status: 'cancelled' }; }
