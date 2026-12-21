@@ -2324,6 +2324,8 @@ function scrubToken(msg) {
   const s = String(msg);
   let r = TELEGRAM_BOT_TOKEN ? s.split(TELEGRAM_BOT_TOKEN).join('***') : s;
   const tt = process.env.THREADS_ACCESS_TOKEN;
+  const lt = process.env.THREADS_TOKEN_LIVE;   // токен после автопродления
+  if (lt) r = r.split(lt).join('***');
   return tt ? r.split(tt).join('***') : r;
 }
 
@@ -2933,6 +2935,8 @@ function startScheduling() {
   setTimeout(() => schedulerTick(), 4000);
   setInterval(() => schedulerTick(), SCHEDULER_INTERVAL_MS);
   if (threadsConfigured()) {
+    setTimeout(() => threadsTokenTick(), 1500);
+    setInterval(() => threadsTokenTick(), 6 * 60 * 60 * 1000);
     setTimeout(() => recoverThreadsPublishing().catch(e => console.error('threads: восстановление очереди:', scrubToken(e.message))), 3500);
     setTimeout(() => threadsTick(), 5000);
     setInterval(() => threadsTick(), SCHEDULER_INTERVAL_MS);
@@ -3020,7 +3024,7 @@ async function sendScheduledList(chatId, userId) {
 // Очередь лежит в той же базе Notion, что и телеграм-очередь, но с отдельными статусами (t_scheduled и т.д.):
 // телеграм-планировщик, вкладка «Очередь» и команда /scheduled их не видят, схему базы менять не нужно.
 // Нужны переменные Railway: THREADS_ACCESS_TOKEN (долгоживущий токен Threads API), THREADS_USER_ID (необязательно, иначе берется через /me).
-const THREADS_TOKEN = process.env.THREADS_ACCESS_TOKEN || '';
+let THREADS_TOKEN = process.env.THREADS_ACCESS_TOKEN || '';
 const THREADS_API = 'https://graph.threads.net/v1.0';
 const THREADS_MAX = 500;
 const THREADS_SAFE = 470;                 // генерируем с запасом: эмодзи в лимите считаются по байтам
@@ -3030,6 +3034,105 @@ const THREADS_SLOTS = ['19:30'];  // время Варшавы для автоп
 let threadsUserIdCache = process.env.THREADS_USER_ID || '';
 const tSleep = ms => new Promise(r => setTimeout(r, ms));
 const threadsConfigured = () => !!THREADS_TOKEN;
+
+// ── Threads: хранение и автопродление долгоживущего токена ──
+// THREADS_ACCESS_TOKEN в Railway остается стартовым. После первого продления свежий токен и срок лежат в Notion (строка t_token),
+// поэтому переживают перезапуск и деплой. Если в Railway поставить другой токен, строка игнорируется и срок определяется заново.
+// Продление за 10 дней до конца срока, проверка каждые 6 часов. Если не вышло, одно уведомление в сутки в личку.
+const TH_TOKEN_REFRESH_BEFORE_MS = 10 * 86400000;
+const thTokenState = { source: 'env', expiresAt: null, refreshedAt: null, lastCheckAt: null, lastError: null, lastNotifyDay: '', pageId: null, loaded: false };
+const thFp = t => crypto.createHash('sha256').update(String(t)).digest('hex').slice(0, 12);
+const thEnvToken = process.env.THREADS_ACCESS_TOKEN || '';
+const thRt = p => ((p && p.rich_text) || []).map(x => x.plain_text).join('');
+
+function threadsTokenInfo() {
+  const left = thTokenState.expiresAt ? Math.floor((thTokenState.expiresAt - Date.now()) / 86400000) : null;
+  return {
+    source: thTokenState.source,
+    expiresAt: thTokenState.expiresAt ? new Date(thTokenState.expiresAt).toISOString() : null,
+    daysLeft: left,
+    nextRefreshAt: thTokenState.expiresAt ? new Date(thTokenState.expiresAt - TH_TOKEN_REFRESH_BEFORE_MS).toISOString() : 'при ближайшей проверке',
+    lastCheckAt: thTokenState.lastCheckAt, lastError: thTokenState.lastError
+  };
+}
+
+async function thTokenLoad() {
+  if (thTokenState.loaded) return;
+  const data = await notionReq('POST', `/v1/data_sources/${NOTION_SCHEDULE_DS_ID}/query`, { filter: statusIs('t_token'), page_size: 1 });
+  thTokenState.loaded = true;
+  const p = (data.results || [])[0];
+  if (!p) return;
+  thTokenState.pageId = p.id;
+  const pr = p.properties || {};
+  const tok = thRt(pr.Text).trim();
+  const m = /env:(\w+); refreshed:(\S+)/.exec(thRt(pr.Angle));
+  const exp = pr['Publish At'] && pr['Publish At'].date && pr['Publish At'].date.start;
+  if (!tok || !m || !exp || m[1] !== thFp(thEnvToken)) return;   // в Railway сменили токен: начинаем с него
+  THREADS_TOKEN = tok; process.env.THREADS_TOKEN_LIVE = tok;
+  thTokenState.source = 'notion'; thTokenState.expiresAt = Date.parse(exp); thTokenState.refreshedAt = Date.parse(m[2]);
+}
+
+async function thTokenRefresh() {
+  const u = new URL('https://graph.threads.net/refresh_access_token');
+  u.searchParams.set('grant_type', 'th_refresh_token');
+  u.searchParams.set('access_token', THREADS_TOKEN);
+  const resp = await fetch(u, { signal: AbortSignal.timeout(20000) });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.access_token) {
+    throw new Error('продление: ' + String((data.error && data.error.message) || ('HTTP ' + resp.status)).split(THREADS_TOKEN).join('***'));
+  }
+  const now = Date.now();
+  const exp = now + (Number(data.expires_in) || 5184000) * 1000;
+  THREADS_TOKEN = data.access_token; process.env.THREADS_TOKEN_LIVE = THREADS_TOKEN;
+  thTokenState.expiresAt = exp; thTokenState.refreshedAt = now; thTokenState.source = 'refreshed';
+  const properties = {
+    Name: { title: [{ type: 'text', text: { content: '🔑 Threads token (служебная строка, не удалять)' } }] },
+    Text: { rich_text: toRichText(THREADS_TOKEN) },
+    'Publish At': { date: { start: new Date(exp).toISOString() } },
+    Status: { select: { name: 't_token' } },
+    Angle: { rich_text: toRichText('env:' + thFp(thEnvToken) + '; refreshed:' + new Date(now).toISOString()) }
+  };
+  try {
+    if (thTokenState.pageId) await notionReq('PATCH', `/v1/pages/${encodeURIComponent(thTokenState.pageId)}`, { properties });
+    else thTokenState.pageId = (await notionReq('POST', '/v1/pages', { parent: { type: 'data_source_id', data_source_id: NOTION_SCHEDULE_DS_ID }, properties })).id;
+  } catch (e) {
+    await thTokenNotify('⚠️ Threads: токен продлен до ' + new Date(exp).toISOString().slice(0, 10) + ', но сохранить новый токен в Notion не вышло (' + scrubToken(e.message) + '). До перезапуска все работает, после перезапуска бот вернется к токену из Railway.');
+    return exp;
+  }
+  return exp;
+}
+
+async function thTokenNotify(text) {
+  for (const u of TELEGRAM_ALLOWED_USER_IDS) await botSend(Number(u), text).catch(e => console.error('threads token: уведомление не доставлено:', scrubToken(e.message)));
+}
+
+let thTokenRunning = false;
+async function threadsTokenTick() {
+  if (thTokenRunning || !threadsConfigured() || !scheduleConfigured() || !TELEGRAM_BOT_TOKEN) return;
+  thTokenRunning = true;
+  try {
+    await thTokenLoad();
+    thTokenState.lastCheckAt = new Date().toISOString();
+    const known = !!thTokenState.expiresAt;
+    if (known && thTokenState.expiresAt - Date.now() > TH_TOKEN_REFRESH_BEFORE_MS) { thTokenState.lastError = null; return; }
+    const exp = await thTokenRefresh();
+    thTokenState.lastError = null;
+    console.log('threads token: продлен до ' + new Date(exp).toISOString());
+    await thTokenNotify('🔑 Токен Threads продлен до ' + new Date(exp).toISOString().slice(0, 10) + '. Следующее продление примерно ' + new Date(exp - TH_TOKEN_REFRESH_BEFORE_MS).toISOString().slice(0, 10) + '.');
+  } catch (e) {
+    thTokenState.lastError = scrubToken(e.message);
+    console.error('threads token:', thTokenState.lastError);
+    const day = new Date().toISOString().slice(0, 10);
+    if (thTokenState.lastNotifyDay !== day) {
+      thTokenState.lastNotifyDay = day;
+      const until = thTokenState.expiresAt ? new Date(thTokenState.expiresAt).toISOString().slice(0, 10) : 'неизвестен';
+      await thTokenNotify('⚠️ Threads: токен не продлился (' + thTokenState.lastError + '). Срок действия: ' + until + '. Если он истек или истекает, сгенерируй новый долгоживущий токен в Meta и обнови THREADS_ACCESS_TOKEN в Railway.');
+    }
+  } finally {
+    thTokenRunning = false;
+  }
+}
+
 
 function threadsLength(text) {
   let n = 0;
@@ -3380,7 +3483,7 @@ function threadsRoute(req, res) {
       if (!scheduleConfigured()) return send(503, { error: 'Расписание не настроено: нужен NOTION_API_KEY в переменных Railway' });
 
       if (req.method === 'GET' && url === '/api/threads-status') {
-        const out = { tokenPresent: threadsConfigured(), autoreply: THREADS_AUTOREPLY(), replies: threadsReplyState, stats: statsState, statsHour: STATS_HOUR };
+        const out = { tokenPresent: threadsConfigured(), autoreply: THREADS_AUTOREPLY(), replies: threadsReplyState, stats: statsState, statsHour: STATS_HOUR, token: threadsTokenInfo() };
         if (threadsConfigured()) {
           try { const me = await threadsReq('GET', '/me', { fields: 'id,username' }); out.tokenOk = !!me.id; out.username = me.username || ''; }
           catch (e) { out.tokenOk = false; out.error = scrubToken(e.message); }
