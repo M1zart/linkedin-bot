@@ -3564,7 +3564,7 @@ function threadsRoute(req, res) {
           const len = threadsLength(text);
           if (len > THREADS_MAX) throw httpError(400, `Пост ${i + 1}: ${len} символов, лимит ${THREADS_MAX}`);
           const auto = !String(it.when || '').trim();
-          const slot = TH_PICK_TIMES.includes(String(it.slot || '')) ? String(it.slot) : '12:30';
+          const slot = /^([01]\d|2[0-3]):[0-5]\d$/.test(String(it.slot || '')) ? String(it.slot) : '12:30';
           const parsed = auto ? { ok: true, iso: '' } : parseWarsawDateTime(it.when);
           if (!parsed.ok) throw httpError(400, `Пост ${i + 1}: ${parsed.error}`);
           const mt = it.meta && typeof it.meta === 'object' ? it.meta : null;
