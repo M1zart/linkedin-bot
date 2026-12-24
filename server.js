@@ -3878,6 +3878,19 @@ function anglesSystemPrompt(maxBody, hasUrl) {
 
 Верни ТОЛЬКО JSON без Markdown: {"posts":[{"angle":"название угла 2-5 слов","text":"текст поста"}]}`;
 }
+function seriesPrompt(maxBody, hasUrl) {
+  return `Ты редактор русскоязычного Threads Дмитрия Скакунова об iGaming и sportsbook. Тебе дают целиком интервью или пост. Разбери материал на самостоятельные посты: каждый опирается на отдельную мысль, эпизод, решение, цифру или сильную реплику. Не пересказывай один тезис разными словами. Если независимых мыслей меньше, верни меньше постов: от 2 до 7, в порядке важности. Слабую мысль ради количества не вытягивай.
+
+Каждый пост понятен читателю, который не видел материал: прямо назови, кто что сделал или сказал, и дай законченный вывод. Не пиши «в интервью», «в посте», «как сказано выше», «читай дальше».
+
+Авторство. Если это интервью, мысль принадлежит герою, не Дмитрию: пиши «он рассказывает», «руководитель продукта говорит» только с теми именами и должностями, что есть в материале, анонимного героя не раскрывай по косвенным признакам. Если это авторский пост Дмитрия, пиши от первого лица как он. Личный опыт Дмитрия не выдумывай.
+
+Факты. Только из source_text: цифры, условия и оговорки сохраняй, ничего не додумывай, не превращай совпадение в причинность. Каждый пост дай с дословной цитатой из source_text, на которую он опирается, в поле quote.
+
+Стиль. Простой разговорный русский, буква е без точек, длина текста поста до ${maxBody} символов${hasUrl ? ', ссылку на материал бот добавит сам, в text ее не вставляй' : ', ссылок в тексте нет'}. Без эмодзи, хэштегов, Markdown, тире (только дефис внутри слов), без «Вот почему», «Вот что», «Дело не в X, а в Y», «Это не просто X, это Y», «Результат?», «Что думаете?», «Согласны?», без призывов к комментариям, без трех симметричных коротких фраз. Цифр не больше пяти-шести на пост, проценты знаком %. Не пиши про американский гемблинг, кроме prediction markets. Слово «книга» в значении линии букмекера не используй.
+
+Верни ТОЛЬКО JSON без Markdown: {"posts":[{"angle":"короткое название мысли 2-5 слов","text":"текст поста","quote":"дословная цитата из source_text"}]}`;
+}
 const PERSONAL_LENSES = ['начать с момента или детали', 'начать с решения, которое было принято', 'начать с честного чувства', 'начать с вопроса к себе', 'самая короткая версия, одна мысль'];
 function personalVariantsPrompt() {
   return `Ты редактор русскоязычного Threads Дмитрия, оператора sportsbook. Из его личного материала напиши 6 разных коротких постов, после которых читатель ему доверяет и сопереживает. Заходы: ${PERSONAL_LENSES.map((a, i) => (i + 1) + ') ' + a).join('; ')}. Все варианты должны различаться заходом и мыслью.
@@ -3891,17 +3904,19 @@ async function generateAngles(cand) {
   const urlSrc = String(cand.source_url || '').trim().slice(0, 600);
   const srcText = String(cand.source_text || '').slice(0, 12000);
   const personal = cand.suggested_type === 'personal';
+  const series = cand.suggested_type === 'series';
   if (!srcText.trim()) throw httpError(400, 'Нужен текст: вставь его в поле источника');
   if (urlSrc && !/^https?:\/\/\S+$/.test(urlSrc)) throw httpError(400, 'Ссылка выглядит неверно: она должна начинаться с http');
   const hasUrl = !!urlSrc && !personal;
   const maxBody = personal ? 480 : THREADS_MAX - (hasUrl ? threadsLength(urlSrc) + 1 : 0) - 10;
   if (maxBody < 150) throw httpError(400, 'Ссылка слишком длинная, на текст остается меньше 150 символов');
   if (personal && srcText.trim().length < 80) throw httpError(400, 'Для личных постов вставь свой материал подробнее: что произошло и что ты почувствовал. Придумывать за тебя бот не будет.');
-  const sysP = personal ? personalVariantsPrompt() : anglesSystemPrompt(maxBody, hasUrl);
+  if (series && srcText.trim().length < 300) throw httpError(400, 'Для серии вставь материал целиком: интервью или пост минимум на несколько абзацев');
+  const sysP = personal ? personalVariantsPrompt() : series ? seriesPrompt(maxBody, hasUrl) : anglesSystemPrompt(maxBody, hasUrl);
   const userP = JSON.stringify({ title, source_url: hasUrl ? urlSrc : '', source_text: srcText });
   let parsed = await claudeJson(sysP, userP, 5000);
   const goodCnt = r => (r && Array.isArray(r.posts) ? r.posts : []).filter(x => String((x && x.text) || '').trim().length >= 60).length;
-  if (goodCnt(parsed) < 3) {
+  if (goodCnt(parsed) < (series ? 2 : 3)) {
     const again = await claudeJson(sysP + '\n\nВАЖНО: в прошлый раз часть постов пришла пустой или заглушкой. В каждом элементе posts в поле text должен быть полный самостоятельный текст поста минимум 150 символов. Ссылки на другие варианты и фразы вроде «то же самое» запрещены.', userP, 5000);
     if (goodCnt(again) > goodCnt(parsed)) parsed = again;
   }
@@ -3924,15 +3939,15 @@ async function generateAngles(cand) {
     else if (body.length < 60) why.push('слишком коротко');
     if (posts.some(x => norm(x.text) === norm(body))) why.push('дубль');
     if (threadsLength(body) > maxBody) why.push('длинно');
-    for (const [re, w] of EDITOR_BAD) { if (personal && w === 'выдуманный личный опыт') continue; if (re.test(body)) { why.push('шаблонная фраза'); break; } }
+    for (const [re, w] of EDITOR_BAD) { if ((personal || series) && w === 'выдуманный личный опыт') continue; if (re.test(body)) { why.push('шаблонная фраза'); break; } }
     if (findNegContrast(body).length) why.push('не X, а Y');
     if (/[—–]/.test(body) || /\s-\s/.test(body)) why.push('тире');
     if (US_GAMBLING.test(body) && !PRED_MARKET.test(body)) why.push('США');
-    if (personal) { const q = norm(it && it.quote); if (!q || !nsrc.includes(q)) why.push('цитата не найдена в твоем тексте'); }
+    if (personal || series) { const q = norm(it && it.quote); if (!q || !nsrc.includes(q)) why.push('цитата не найдена в твоем тексте'); }
     if (why.length) { dropped.push(`${angle || 'вариант'}: ${why.join(', ')}`); continue; }
     posts.push({ angle, text: hasUrl ? body + '\n' + urlSrc : body });
   }
-  return { posts: posts.slice(0, 5), dropped, personal };
+  return { posts: posts.slice(0, series ? 8 : 5), dropped, personal, series };
 }
 // ── конец блока углов ──
 // ── конец блока Threads ──

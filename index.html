@@ -949,7 +949,12 @@
   </div>
 
   <div id="mode-digest" class="mode-panel">
-    <div class="field-label">Дайджест целиком</div>
+    <div class="field-label">Интервью или пост: разобрать на посты для Threads</div>
+    <input type="text" id="sr-url" placeholder="Ссылка на материал в Telegram (по желанию, встанет в конец каждого поста)" />
+    <textarea id="sr-text" placeholder="Вставь интервью или пост целиком. Бот разберет его на самостоятельные посты" style="margin-top:8px;min-height:140px;"></textarea>
+    <button class="generate-btn" id="sr-run" onclick="seriesRun()" style="margin-top:8px;">Разобрать на посты</button>
+    <div id="sr-result"></div>
+    <div class="field-label" style="margin-top:24px;">Дайджест целиком</div>
     <textarea id="digest-input" placeholder="Вставь сводку из Claude: заголовки новостей, «Угол для поста», оценки, ссылки..." style="min-height:140px;"></textarea>
     <button class="generate-btn" id="digest-parse-btn" onclick="parseDigestInput()">Разобрать темы</button>
     <div class="digest-meta" id="digest-meta"></div>
@@ -3088,6 +3093,67 @@
         try { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) {}
       } catch (e) { box.textContent = thErr(e); }
       finally { edState.busy = false; btn.disabled = false; btn.textContent = '5 вариантов поста'; }
+    }
+
+    async function seriesRun() {
+      if (edState.busy) return;
+      const text = document.getElementById('sr-text').value.trim();
+      if (!text) { showToast('Вставь материал', true); return; }
+      const btn = document.getElementById('sr-run'), box = document.getElementById('sr-result');
+      edState.busy = true; btn.disabled = true; btn.textContent = 'Разбираю…'; box.innerHTML = '';
+      try {
+        const data = await queueCall('/api/threads-angles', { method: 'POST', body: JSON.stringify({ candidate: { title: '', source_url: document.getElementById('sr-url').value.trim(), source_text: text, suggested_type: 'series' } }) });
+        seriesRender(data);
+      } catch (e) { box.textContent = thErr(e); }
+      finally { edState.busy = false; btn.disabled = false; btn.textContent = 'Разобрать на посты'; }
+    }
+
+    // Серия: каждый пост можно поставить в очередь отдельно или все сразу. Без даты посты лягут по одному в день на ближайшие свободные дни
+    function seriesRender(data) {
+      const box = document.getElementById('sr-result');
+      box.innerHTML = '';
+      const posts = data.posts || [];
+      if (!posts.length) { box.textContent = 'Ни один пост не прошел проверку' + ((data.dropped || []).length ? ': ' + data.dropped.join('; ') : '') + '. Нажми еще раз.'; return; }
+      const head = document.createElement('div'); head.className = 'digest-row'; head.style.fontWeight = '600';
+      head.textContent = 'Постов: ' + posts.length + '. Поставь любой отдельно или все сразу: без даты они лягут по одному в день на ближайшие свободные дни.' + ((data.dropped || []).length ? ' Отсеяно автопроверкой: ' + data.dropped.length + '.' : '');
+      box.appendChild(head);
+      const all = document.createElement('button'); all.className = 'generate-btn tg-btn'; all.textContent = 'Поставить все по разным дням'; all.style.marginBottom = '10px';
+      box.appendChild(all);
+      const cards = [];
+      const send = async (list, btn, label) => {
+        if (thState.busy || !list.length) return;
+        const bad = list.findIndex(c => thLen(c.ta.value) > TH_MAX);
+        if (bad >= 0) { showToast('Пост «' + list[bad].angle + '» длиннее ' + TH_MAX + ' символов', true); return; }
+        if (list.some(c => !c.ta.value.trim())) { showToast('Есть пустой пост', true); return; }
+        if (list.length > 1 && !(await confirmAsk('Поставить в очередь постов: ' + list.length + '? Они выйдут в Threads сами, по одному в день.'))) return;
+        thState.busy = true; btn.disabled = true; btn.textContent = 'Ставлю…';
+        try {
+          await queueCall('/api/threads-schedule', { method: 'POST', body: JSON.stringify({ items: list.map(c => { const w = c.pk.get(); return { text: c.ta.value, when: w.when, slot: w.slot, meta: { type: 'opinion', goal: 'reach', angle: c.angle } }; }) }) });
+          showToast('В очереди: ' + list.length);
+          list.forEach(c => c.card.remove());
+          list.forEach(c => { const i = cards.indexOf(c); if (i >= 0) cards.splice(i, 1); });
+          if (!cards.length) { all.remove(); head.textContent = 'Все посты в очереди Threads.'; }
+        } catch (e) { showToast(thErr(e), true); }
+        finally { thState.busy = false; btn.disabled = false; btn.textContent = label; }
+        thLoadQueue();
+      };
+      posts.forEach(p => {
+        const card = document.createElement('div'); card.className = 'digest-card';
+        const t = document.createElement('div'); t.className = 'digest-title'; t.textContent = p.angle || 'Мысль'; card.appendChild(t);
+        const ta = document.createElement('textarea'); ta.spellcheck = true; ta.lang = 'ru'; ta.value = p.text; ta.style.width = '100%'; ta.style.boxSizing = 'border-box'; ta.style.minHeight = '160px';
+        const counter = document.createElement('div'); counter.className = 'digest-row';
+        const upd = () => { const n = thLen(ta.value); counter.textContent = n + ' из ' + TH_MAX; counter.style.color = n > TH_MAX ? 'var(--red)' : ''; ta.style.height = 'auto'; ta.style.height = Math.max(160, ta.scrollHeight + 4) + 'px'; };
+        ta.addEventListener('input', upd); card.appendChild(ta); card.appendChild(counter); setTimeout(upd, 0); upd();
+        const pk = thPicker('');
+        const q = document.createElement('button'); q.className = 'generate-btn tg-btn'; q.textContent = 'Поставить в очередь';
+        const del = document.createElement('button'); del.className = 'action-btn'; del.textContent = 'Убрать'; del.style.marginTop = '6px';
+        const c = { angle: p.angle || '', ta, pk, card };
+        cards.push(c);
+        q.addEventListener('click', () => send([c], q, 'Поставить в очередь'));
+        del.addEventListener('click', () => { card.remove(); const i = cards.indexOf(c); if (i >= 0) cards.splice(i, 1); });
+        card.appendChild(pk.el); card.appendChild(q); card.appendChild(del); box.appendChild(card);
+      });
+      all.addEventListener('click', () => send(cards.slice(), all, 'Поставить все по разным дням'));
     }
 
     function anglesRender(data) {
