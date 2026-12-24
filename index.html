@@ -3115,7 +3115,7 @@
       const posts = data.posts || [];
       if (!posts.length) { box.textContent = 'Ни один пост не прошел проверку' + ((data.dropped || []).length ? ': ' + data.dropped.join('; ') : '') + '. Нажми еще раз.'; return; }
       const head = document.createElement('div'); head.className = 'digest-row'; head.style.fontWeight = '600';
-      head.textContent = 'Постов: ' + posts.length + '. Поставь любой отдельно или все сразу: без даты они лягут по одному в день на ближайшие свободные дни.' + ((data.dropped || []).length ? ' Отсеяно автопроверкой: ' + data.dropped.length + '.' : '') + (data.bridge ? ' Ссылка на Telegram стоит в посте «' + data.bridge.angle + '».' : (data.bridge_note ? ' ' + data.bridge_note + '.' : ''));
+      head.textContent = 'Постов: ' + posts.length + '. Поставь любой отдельно или все сразу: без даты они лягут по одному в день на ближайшие свободные дни.' + ((data.dropped || []).length ? ' Отсеяно автопроверкой: ' + data.dropped.length + ' (' + data.dropped.join('; ') + ').' : '') + (data.bridge ? ' Ссылка на Telegram стоит в посте «' + data.bridge.angle + '».' : (data.bridge_note ? ' ' + data.bridge_note + '.' : ''));
       box.appendChild(head);
       const all = document.createElement('button'); all.className = 'generate-btn tg-btn'; all.textContent = 'Поставить все по разным дням'; all.style.marginBottom = '10px';
       box.appendChild(all);
