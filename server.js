@@ -4123,7 +4123,7 @@ async function generateAngles(cand) {
     if (findNegContrast(body).length) why.push('не X, а Y');
     if (/[—–]/.test(body) || /\s-\s/.test(body)) why.push('тире');
     if (US_GAMBLING.test(body) && !PRED_MARKET.test(body)) why.push('США');
-    if (personal || series) { const q = norm(it && it.quote); if (!q || !nsrc.includes(q)) why.push('цитата не найдена в твоем тексте'); }
+    if (personal || series) { const q = norm(it && it.quote); let okq = !!q && nsrc.includes(q); if (!okq && q && series) { const w = q.split(' ').filter(Boolean); const g = []; for (let i = 0; i + 3 < w.length; i++) g.push(w.slice(i, i + 4).join(' ')); okq = g.length > 0 && g.filter(x => nsrc.includes(x)).length / g.length >= 0.6; } if (!okq) why.push('цитата не найдена в твоем тексте'); }
     if (why.length) { dropped.push(`${angle || 'вариант'}: ${why.join(', ')}`); continue; }
     posts.push({ angle, text: hasUrl ? body + '\n' + urlSrc : body, id: String((it && it.id) || '') });
   }
