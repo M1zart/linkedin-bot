@@ -2844,13 +2844,13 @@
         return b;
       });
       function paint() {
-        chips.forEach(b => { const on = b.textContent === st.time; b.style.outline = on ? '2px solid #2AABEE' : ''; b.style.fontWeight = on ? '700' : ''; });
+        chips.forEach(b => { const on = b.textContent === st.time; b.style.outline = on ? '2px solid #2AABEE' : ''; b.style.fontWeight = on ? '700' : ''; }); if (own.value !== st.time) own.value = st.time; own.style.outline = TH_TIMES.includes(st.time) ? '' : '2px solid #2AABEE';
         hint.textContent = st.date ? '' : 'Дата не выбрана: бот возьмет ближайший свободный день на ' + st.time;
       }
       date.style.cssText = 'flex:1 1 100%';
-      const chipRow = document.createElement('div'); chipRow.style.cssText = 'display:flex;flex-wrap:nowrap;gap:6px;flex:1 1 100%';
+      const chipRow = document.createElement('div'); chipRow.style.cssText = 'display:flex;flex-wrap:nowrap;gap:6px;flex:1 1 100%'; const ownRow = document.createElement('div'); ownRow.style.cssText = 'display:flex;gap:8px;align-items:center;flex:1 1 100%'; const ownLbl = document.createElement('span'); ownLbl.className = 'digest-row'; ownLbl.style.cssText = 'margin:0;white-space:nowrap'; ownLbl.textContent = 'Свое время'; const own = document.createElement('input'); own.type = 'time'; own.step = 60; own.style.cssText = 'flex:1;min-width:0;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:inherit;font:inherit;text-align:center'; own.addEventListener('input', () => { if (/^\d{2}:\d{2}$/.test(own.value)) { st.time = own.value; paint(); if (onChange) onChange(); } }); ownRow.appendChild(ownLbl); ownRow.appendChild(own);
       chips.forEach(b => { b.style.cssText = 'flex:1;min-width:0;white-space:nowrap'; chipRow.appendChild(b); });
-      el.appendChild(date); el.appendChild(cal.el); el.appendChild(chipRow); el.appendChild(hint); paint();
+      el.appendChild(date); el.appendChild(cal.el); el.appendChild(chipRow); el.appendChild(ownRow); el.appendChild(hint); paint();
       return {
         el,
         get() {
