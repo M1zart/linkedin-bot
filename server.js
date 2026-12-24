@@ -3878,18 +3878,194 @@ function anglesSystemPrompt(maxBody, hasUrl) {
 
 Верни ТОЛЬКО JSON без Markdown: {"posts":[{"angle":"название угла 2-5 слов","text":"текст поста"}]}`;
 }
-function seriesPrompt(maxBody, hasUrl) {
-  return `Ты редактор русскоязычного Threads Дмитрия Скакунова об iGaming и sportsbook. Тебе дают целиком интервью или пост. Разбери материал на самостоятельные посты: каждый опирается на отдельную мысль, эпизод, решение, цифру или сильную реплику. Не пересказывай один тезис разными словами. Если независимых мыслей меньше, верни меньше постов: от 2 до 7, в порядке важности. Слабую мысль ради количества не вытягивай.
+function seriesPrompt() {
+  return `Ты редактор Threads Дмитрия Скакунова, руководителя с 18-летним опытом в iGaming и sportsbook.
 
-Каждый пост понятен читателю, который не видел материал: прямо назови, кто что сделал или сказал, и дай законченный вывод. Не пиши «в интервью», «в посте», «как сказано выше», «читай дальше».
+На входе ты получаешь длинный пост, статью или интервью. Твоя задача: найти в исходнике самостоятельные сильные мысли и превратить каждую в отдельный короткий пост для Threads.
 
-Авторство. Если это интервью, мысль принадлежит герою, не Дмитрию: пиши «он рассказывает», «руководитель продукта говорит» только с теми именами и должностями, что есть в материале, анонимного героя не раскрывай по косвенным признакам. Если это авторский пост Дмитрия, пиши от первого лица как он. Личный опыт Дмитрия не выдумывай.
+Это не нарезка исходника по абзацам. Каждый пост должен быть новым связным текстом, который можно опубликовать отдельно, в любой день и в любом порядке.
 
-Факты. Только из source_text: цифры, условия и оговорки сохраняй, ничего не додумывай, не превращай совпадение в причинность. Каждый пост дай с дословной цитатой из source_text, на которую он опирается, в поле quote.
+ЦЕЛЬ
 
-Стиль. Простой разговорный русский, буква е без точек, длина текста поста до ${maxBody} символов${hasUrl ? ', ссылку на материал бот добавит сам, в text ее не вставляй' : ', ссылок в тексте нет'}. Без эмодзи, хэштегов, Markdown, тире (только дефис внутри слов), без «Вот почему», «Вот что», «Дело не в X, а в Y», «Это не просто X, это Y», «Результат?», «Что думаете?», «Согласны?», без призывов к комментариям, без трех симметричных коротких фраз. Цифр не больше пяти-шести на пост, проценты знаком %. Не пиши про американский гемблинг, кроме prediction markets. Слово «книга» в значении линии букмекера не используй.
+Каждый готовый пост должен дать читателю хотя бы одно из следующего:
 
-Верни ТОЛЬКО JSON без Markdown: {"posts":[{"angle":"короткое название мысли 2-5 слов","text":"текст поста","quote":"дословная цитата из source_text"}]}`;
+1. Новый факт или непривычное наблюдение.
+2. Понятное объяснение рабочей или бизнес-механики.
+3. Конкретный вывод, который следует из реального случая.
+4. Интересный взгляд человека, работающего внутри iGaming.
+
+Если после удаления профессии, ситуации, цифр и деталей индустрии остается обычная мудрость про лидерство, мотивацию или бизнес, такой пост не создавай.
+
+КАК ВЫБИРАТЬ МЫСЛИ
+
+1. Сначала выпиши внутренне все отдельные мысли исходника.
+2. Удали слабые, общие и повторяющиеся мысли.
+3. Если две мысли приводят к одному причинно-следственному выводу, оставь одну, более сильную.
+4. Не пытайся обязательно использовать весь исходник.
+5. Не создавай заданное количество постов. Верни столько, сколько действительно получилось. Обычно от 2 до 8.
+6. Расположи посты от самого сильного к более узким.
+7. Не повторяй мысли из recent_posts, даже с другой формулировкой или другим примером.
+
+САМОСТОЯТЕЛЬНОСТЬ
+
+Каждый пост должен:
+
+1. Быть понятен без исходника и остальных постов серии.
+2. Содержать одну главную мысль.
+3. Объяснять ситуацию, причину и вывод.
+4. Не ссылаться на «предыдущий пост», «продолжение» или другие части.
+5. Не заканчиваться искусственно оборванной мыслью.
+6. Не требовать пояснений в комментариях.
+
+ФАКТЫ И АВТОРСТВО
+
+Факты, цифры, компании, случаи и личный опыт бери только из исходника. Ничего не добавляй для убедительности.
+
+К каждому посту приложи дословную цитату из исходника, на которой он основан.
+
+Не приписывай Дмитрию опыт героя интервью. Если случай произошел с другим человеком:
+
+1. Назови человека или его должность, если они указаны в исходнике.
+2. Либо изложи мысль нейтрально, без первого лица.
+3. Не превращай чужое «я сделал» в «я сделал» от имени Дмитрия.
+
+От первого лица можно писать только то, что в исходнике принадлежит самому Дмитрию.
+
+Если причинная связь, вывод или арифметика прямо не следуют из исходника, не додумывай их.
+
+КАК ПИСАТЬ
+
+Пиши для широкой взрослой аудитории, которой интересны ставки, деньги, риск, люди, управление и устройство бизнеса.
+
+Каждый пост:
+
+1. Обычно занимает 250–450 символов.
+2. Никогда не превышает 500 символов.
+3. Начинается с содержательной фразы, которая сразу вводит в тему.
+4. Написан полными предложениями, связанными друг с другом.
+5. Содержит конкретную ситуацию или механику.
+6. Завершается ясным выводом, ради которого текст стоило прочитать.
+
+Русский язык, буква е без точек. Без эмодзи, хэштегов, ссылок, доменов, Markdown и призывов перейти в Telegram или профиль. Без тире, используй точки, запятые и двоеточия. Это относится к post_text. Единственное исключение, мост в Telegram для одного поста, описано ниже и оформляется отдельным полем.
+
+Избегай рубленых обрывков, одинакового ритма предложений, списков внутри поста и повторения одной мысли разными словами.
+
+Запрещены конструкции и фразы:
+
+«Вот как», «Вот что», «Вот почему», «Давайте разберемся», «Результат?», «Почему это важно?», «Честно говоря», «В заключение», «Не X, а Y», «Это не просто X», «Что думаете?», «Согласны?».
+
+Не заменяй эти фразы похожими шаблонами.
+
+Термин из индустрии можно оставить без пояснения, только если смысл предложения понятен человеку вне индустрии. Иначе коротко объясни термин контекстом или выбери другую мысль.
+
+МОСТ В TELEGRAM
+
+Во входных данных есть telegram_candidates: опубликованные посты канала Дмитрия с id и текстом. Один пост серии получает приглашение в Telegram, остальные нет.
+
+1. Выбери один пост серии и один пост канала из telegram_candidates, самый близкий к нему по теме и дающий читателю больше, чем сам пост Threads: расчет, остальные ответы героя, разбор ошибки, условия решения.
+2. Если telegram_link_forced равно true, кандидат один, это источник серии, и мост строй на нем.
+3. Сверь обещание с текстом кандидата. Не обещай того, чего в нем нет.
+4. Если ни один кандидат не дает конкретной добавочной ценности, верни telegram_bridge равным null. Мост ради моста не нужен.
+5. Выбранный пост серии не длиннее 300 символов, чтобы вместе с обещанием и ссылкой уложиться в 500.
+6. Поле promise: одна или две короткие фразы до 150 символов. Они называют, что именно читатель найдет в том посте Telegram, конкретно: например, «разбор расчета по месяцам» или «еще четыре ответа героя». Без слов «подробнее», «подпишись», «переходи», «по ссылке», «остальное в канале», без ссылки, без тире.
+7. Саму ссылку добавит код. В post_text и promise ее не пиши.
+
+ПРОВЕРКА ПЕРЕД ОТВЕТОМ
+
+Для каждого поста проверь:
+
+1. Узнает ли читатель что-то конкретное?
+2. Понятен ли текст без исходника?
+3. Есть ли в нем причинно-следственная мысль?
+4. Не повторяет ли он другой пост из этого ответа?
+5. Не повторяет ли он recent_posts?
+6. Правильно ли передано авторство опыта?
+7. Подтверждается ли текст дословной цитатой?
+8. Помещается ли post_text в 500 символов?
+
+Если сильных мыслей нет, верни status skip. Если исходник отсутствует или оборван так, что факты нельзя понять, верни needs_input.
+
+ФОРМАТ ОТВЕТА
+
+Верни только валидный JSON без Markdown и пояснений:
+
+{
+  "status": "ready|needs_input|skip",
+  "posts": [
+    {
+      "id": "p1",
+      "thought": "главная мысль одной фразой",
+      "quote": "дословная цитата из исходника",
+      "post_text": "готовый самостоятельный пост",
+      "takeaway": "что нового или полезного вынесет читатель",
+      "character_count_estimate": 0
+    }
+  ],
+  "telegram_bridge": {"post_id": "p1", "tg_id": 123, "promise": ""},
+  "reason": ""
+}
+
+Поле telegram_bridge равно null, если моста нет. При status ready поле reason должно быть пустым. При status skip или needs_input кратко объясни причину, а posts верни пустым массивом.
+
+ВХОДНЫЕ ДАННЫЕ
+
+Ты получаешь JSON с полями source_text (исходник), recent_posts (последние посты Threads), telegram_candidates (посты канала с id и text), telegram_link_forced (true или false).`;
+}
+// Мост в Telegram для серии: кандидаты из опубликованных постов канала подбираются кодом по пересечению слов, выбор и обещание делает модель в том же запросе
+let serTgCache = { at: 0, posts: [] };
+async function serTgPosts() {
+  if (serTgCache.posts.length && Date.now() - serTgCache.at < 10 * 60000) return serTgCache.posts;
+  const posts = await apV2Posts();
+  serTgCache = { at: Date.now(), posts };
+  return posts;
+}
+const serTokens = s => new Set(String(s).toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(w => w.length > 3).map(w => w.slice(0, 6)));
+function serPick(srcText, posts) {
+  const a = serTokens(srcText);
+  return posts
+    .filter(p => p && p.url && p.text && p.text.length >= 300 && !p.text.startsWith('Что почитать из архива'))
+    .map(p => { const b = serTokens(p.text); let n = 0; b.forEach(w => { if (a.has(w)) n++; }); return { p, score: n / Math.sqrt(b.size || 1) }; })
+    .filter(x => x.score > 0)
+    .sort((x, y) => y.score - x.score)
+    .slice(0, 8);
+}
+async function serContext(srcText, urlSrc) {
+  let recent = [];
+  try { recent = (await tRecent(20)).map(r => String((r && r.text) || '').replace(/https?:\/\/\S+/g, '').trim().slice(0, 300)).filter(Boolean); } catch (e) { /* без истории проверка повторов остается только на модели */ }
+  let cands = [], note = '', forced = false;
+  const m = urlSrc ? /^https:\/\/t\.me\/([A-Za-z0-9_]+)\/(\d+)$/.exec(urlSrc) : null;
+  if (urlSrc && (!m || m[1].toLowerCase() !== AP_V2_CHANNEL.toLowerCase())) throw httpError(400, 'Нужна ссылка на пост твоего канала вида https://t.me/' + AP_V2_CHANNEL + '/123');
+  try {
+    const posts = await serTgPosts();
+    if (m) {
+      const hit = posts.find(p => String(p.id) === m[2]);
+      if (hit && hit.text && hit.url) { cands = [{ p: hit }]; forced = true; } else note = 'пост по этой ссылке не найден в канале';
+    } else cands = serPick(srcText, posts);
+  } catch (e) { note = 'канал Telegram недоступен: ' + scrubToken(e.message).slice(0, 100); }
+  return { cands, forced, note, input: { source_text: srcText, recent_posts: recent, telegram_candidates: cands.map(c => ({ id: c.p.id, text: c.p.text.slice(0, 400) })), telegram_link_forced: forced } };
+}
+// Один пост серии получает обещание и ссылку: ссылка берется только из постов канала, найденных кодом
+function serApplyBridge(posts, br, sctx) {
+  const none = why => ({ bridge: null, note: 'Ссылки на Telegram нет: ' + why });
+  if (!sctx || !sctx.cands.length) return none(sctx && sctx.note ? sctx.note : 'подходящих постов канала не нашлось');
+  if (!br || typeof br !== 'object') return none('модель не нашла пост канала с добавочной ценностью');
+  const cand = sctx.cands.find(c => String(c.p.id) === String(br.tg_id));
+  const target = posts.find(x => x.id && x.id === String(br.post_id));
+  if (!cand || !target) return none(!cand ? 'модель указала пост, которого нет среди кандидатов' : 'выбранный пост серии не прошел проверку');
+  const promise = noYo(String(br.promise || '').trim());
+  const bad = [];
+  if (promise.length < 20 || promise.length > 170) bad.push('длина обещания');
+  if (/https?:\/\/|t\.me/i.test(promise)) bad.push('ссылка внутри обещания');
+  if (/[—–]/.test(promise) || /\s-\s/.test(promise)) bad.push('тире');
+  if (/#\S/.test(promise)) bad.push('хештег');
+  if (/подробнее|подпиш|остальное в канале|по ссылке|перейд|переход|жми|читай в/i.test(promise)) bad.push('шаблонный призыв');
+  if (findNegContrast(promise).length) bad.push('не X, а Y');
+  for (const [re, w] of EDITOR_BAD) { if (w !== 'выдуманный личный опыт' && re.test(promise)) { bad.push('шаблонная фраза'); break; } }
+  const text = target.text + '\n\n' + promise + '\n' + cand.p.url;
+  if (threadsLength(text) > THREADS_MAX) bad.push('вместе с обещанием и ссылкой длиннее ' + THREADS_MAX);
+  if (bad.length) return none(bad.join(', '));
+  target.text = text; target.bridge = true;
+  return { bridge: { id: target.id, url: cand.p.url, angle: target.angle }, note: '' };
 }
 const PERSONAL_LENSES = ['начать с момента или детали', 'начать с решения, которое было принято', 'начать с честного чувства', 'начать с вопроса к себе', 'самая короткая версия, одна мысль'];
 function personalVariantsPrompt() {
@@ -3907,18 +4083,22 @@ async function generateAngles(cand) {
   const series = cand.suggested_type === 'series';
   if (!srcText.trim()) throw httpError(400, 'Нужен текст: вставь его в поле источника');
   if (urlSrc && !/^https?:\/\/\S+$/.test(urlSrc)) throw httpError(400, 'Ссылка выглядит неверно: она должна начинаться с http');
-  const hasUrl = !!urlSrc && !personal;
-  const maxBody = personal ? 480 : THREADS_MAX - (hasUrl ? threadsLength(urlSrc) + 1 : 0) - 10;
+  const hasUrl = !!urlSrc && !personal && !series;
+  const maxBody = personal ? 480 : series ? THREADS_MAX : THREADS_MAX - (hasUrl ? threadsLength(urlSrc) + 1 : 0) - 10;
   if (maxBody < 150) throw httpError(400, 'Ссылка слишком длинная, на текст остается меньше 150 символов');
   if (personal && srcText.trim().length < 80) throw httpError(400, 'Для личных постов вставь свой материал подробнее: что произошло и что ты почувствовал. Придумывать за тебя бот не будет.');
   if (series && srcText.trim().length < 300) throw httpError(400, 'Для серии вставь материал целиком: интервью или пост минимум на несколько абзацев');
-  const sysP = personal ? personalVariantsPrompt() : series ? seriesPrompt(maxBody, hasUrl) : anglesSystemPrompt(maxBody, hasUrl);
-  const userP = JSON.stringify({ title, source_url: hasUrl ? urlSrc : '', source_text: srcText });
-  let parsed = await claudeJson(sysP, userP, 5000);
+  const sysP = personal ? personalVariantsPrompt() : series ? seriesPrompt() : anglesSystemPrompt(maxBody, hasUrl);
+  let sctx = null, userP = JSON.stringify({ title, source_url: hasUrl ? urlSrc : '', source_text: srcText });
+  if (series) { sctx = await serContext(srcText, urlSrc); userP = JSON.stringify(sctx.input); }
+  const fromSeries = r => (series && r && Array.isArray(r.posts)) ? { ...r, posts: r.posts.map(x => ({ id: x && x.id, angle: String((x && x.thought) || '').slice(0, 60), text: x && x.post_text, quote: x && x.quote })) } : r;
+  let parsed = fromSeries(await claudeJson(sysP, userP, 5000));
+  if (series && parsed && parsed.status && parsed.status !== 'ready') return { posts: [], dropped: [String(parsed.reason || 'модель не нашла сильных мыслей').slice(0, 300)], personal, series };
+  
   const goodCnt = r => (r && Array.isArray(r.posts) ? r.posts : []).filter(x => String((x && x.text) || '').trim().length >= 60).length;
   if (goodCnt(parsed) < (series ? 2 : 3)) {
     const again = await claudeJson(sysP + '\n\nВАЖНО: в прошлый раз часть постов пришла пустой или заглушкой. В каждом элементе posts в поле text должен быть полный самостоятельный текст поста минимум 150 символов. Ссылки на другие варианты и фразы вроде «то же самое» запрещены.', userP, 5000);
-    if (goodCnt(again) > goodCnt(parsed)) parsed = again;
+    if (goodCnt(fromSeries(again)) > goodCnt(parsed)) parsed = fromSeries(again);
   }
   if (!parsed || !Array.isArray(parsed.posts)) throw httpError(502, 'Модель вернула не JSON, попробуй еще раз');
   const norm = t => String(t || '').toLowerCase().replace(/ё/g, 'е').replace(/[\s ]+/g, ' ').replace(/[«»"“”„'’.,!?;:()\-–—]/g, '').trim();
@@ -3945,9 +4125,12 @@ async function generateAngles(cand) {
     if (US_GAMBLING.test(body) && !PRED_MARKET.test(body)) why.push('США');
     if (personal || series) { const q = norm(it && it.quote); if (!q || !nsrc.includes(q)) why.push('цитата не найдена в твоем тексте'); }
     if (why.length) { dropped.push(`${angle || 'вариант'}: ${why.join(', ')}`); continue; }
-    posts.push({ angle, text: hasUrl ? body + '\n' + urlSrc : body });
+    posts.push({ angle, text: hasUrl ? body + '\n' + urlSrc : body, id: String((it && it.id) || '') });
   }
-  return { posts: posts.slice(0, series ? 8 : 5), dropped, personal, series };
+  const outPosts = posts.slice(0, series ? 8 : 5);
+  let bridge = null, bridge_note = '';
+  if (series) { const r = serApplyBridge(outPosts, parsed && parsed.telegram_bridge, sctx); bridge = r.bridge; bridge_note = r.note; }
+  return { posts: outPosts, dropped, personal, series, bridge, bridge_note };
 }
 // ── конец блока углов ──
 // ── конец блока Threads ──
