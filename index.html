@@ -950,7 +950,7 @@
 
   <div id="mode-digest" class="mode-panel">
     <div class="field-label">Интервью или пост: разобрать на посты для Threads</div>
-    <input type="text" id="sr-url" placeholder="Ссылка на материал в Telegram (по желанию, встанет в конец каждого поста)" />
+    <input type="text" id="sr-url" placeholder="Ссылка на твой пост в Telegram, из которого разбор (по желанию). Без нее бот сам выберет самый подходящий пост канала" />
     <textarea id="sr-text" placeholder="Вставь интервью или пост целиком. Бот разберет его на самостоятельные посты" style="margin-top:8px;min-height:140px;"></textarea>
     <button class="generate-btn" id="sr-run" onclick="seriesRun()" style="margin-top:8px;">Разобрать на посты</button>
     <div id="sr-result"></div>
@@ -3115,7 +3115,7 @@
       const posts = data.posts || [];
       if (!posts.length) { box.textContent = 'Ни один пост не прошел проверку' + ((data.dropped || []).length ? ': ' + data.dropped.join('; ') : '') + '. Нажми еще раз.'; return; }
       const head = document.createElement('div'); head.className = 'digest-row'; head.style.fontWeight = '600';
-      head.textContent = 'Постов: ' + posts.length + '. Поставь любой отдельно или все сразу: без даты они лягут по одному в день на ближайшие свободные дни.' + ((data.dropped || []).length ? ' Отсеяно автопроверкой: ' + data.dropped.length + '.' : '');
+      head.textContent = 'Постов: ' + posts.length + '. Поставь любой отдельно или все сразу: без даты они лягут по одному в день на ближайшие свободные дни.' + ((data.dropped || []).length ? ' Отсеяно автопроверкой: ' + data.dropped.length + '.' : '') + (data.bridge ? ' Ссылка на Telegram стоит в посте «' + data.bridge.angle + '».' : (data.bridge_note ? ' ' + data.bridge_note + '.' : ''));
       box.appendChild(head);
       const all = document.createElement('button'); all.className = 'generate-btn tg-btn'; all.textContent = 'Поставить все по разным дням'; all.style.marginBottom = '10px';
       box.appendChild(all);
@@ -3139,7 +3139,7 @@
       };
       posts.forEach(p => {
         const card = document.createElement('div'); card.className = 'digest-card';
-        const t = document.createElement('div'); t.className = 'digest-title'; t.textContent = p.angle || 'Мысль'; card.appendChild(t);
+        const t = document.createElement('div'); t.className = 'digest-title'; t.textContent = (p.angle || 'Мысль') + (p.bridge ? ' · со ссылкой на Telegram' : ''); card.appendChild(t);
         const ta = document.createElement('textarea'); ta.spellcheck = true; ta.lang = 'ru'; ta.value = p.text; ta.style.width = '100%'; ta.style.boxSizing = 'border-box'; ta.style.minHeight = '160px';
         const counter = document.createElement('div'); counter.className = 'digest-row';
         const upd = () => { const n = thLen(ta.value); counter.textContent = n + ' из ' + TH_MAX; counter.style.color = n > TH_MAX ? 'var(--red)' : ''; ta.style.height = 'auto'; ta.style.height = Math.max(160, ta.scrollHeight + 4) + 'px'; };
