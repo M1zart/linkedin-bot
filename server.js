@@ -3617,7 +3617,7 @@ function threadsRoute(req, res) {
           if (!parsed.ok) return send(400, { error: parsed.error });
           if (schedInFlight.has(row.id)) return send(409, { error: 'Пост публикуется прямо сейчас' });
           await schedUpdate(row.id, { publishAt: parsed.iso, status: TS.scheduled, error: '' });
-          return send(200, { ok: true, local: formatWarsaw(parsed.iso) });
+          return send(200, { ok: true, local: formatWarsaw(parsed.iso), publishAt: parsed.iso });
         }
         if (row.status !== TS.scheduled && !((action === 'publish' || action === 'cancel') && (row.status === TS.missed || row.status === TS.failed))) {
           return send(409, { error: `Пост уже не в очереди: ${row.status}` });

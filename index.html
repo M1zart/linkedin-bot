@@ -2938,7 +2938,7 @@
       thLoadQueue();
     }
 
-    async function thLoadQueue() {
+    const thOverride = {}; async function thLoadQueue() {
       const meta = document.getElementById('th-queue-meta');
       const list = document.getElementById('th-queue');
       meta.style.display = 'block';
@@ -2946,7 +2946,7 @@
         const data = await queueCall('/api/threads-queue');
         const planned = data.items.filter(i => i.status === 'scheduled');
         meta.textContent = (planned.length ? `Запланировано: ${planned.length}.` : 'Запланированных постов нет.') + (data.configured ? '' : ' Threads не подключен: нет THREADS_ACCESS_TOKEN в Railway, публикация не пойдет.');
-        thRenderQueue(data.items);
+        data.items.forEach(i => { const o = thOverride[i.id]; if (o && Date.now() - o.t < 90000) { i.publishAt = o.publishAt; i.local = o.local; } }); data.items.sort((a, b) => (a.publishAt ? Date.parse(a.publishAt) : Infinity) - (b.publishAt ? Date.parse(b.publishAt) : Infinity)); thRenderQueue(data.items);
       } catch (e) {
         list.innerHTML = '';
         meta.textContent = thErr(e);
@@ -3005,7 +3005,7 @@
       thState.busy = true;
       const old = btn.textContent; btn.disabled = true; btn.textContent = '…';
       try {
-        await queueCall('/api/threads-action', { method: 'POST', body: JSON.stringify({ id, action, when }) });
+        const ar = await queueCall('/api/threads-action', { method: 'POST', body: JSON.stringify({ id, action, when }) }); if (action === 'reschedule' && ar && ar.publishAt) thOverride[id] = { publishAt: ar.publishAt, local: ar.local, t: Date.now() };
         showToast(action === 'publish' ? 'Опубликовано' : action === 'cancel' ? 'Отменено' : 'Перенесено');
       } catch (e) {
         showToast(thErr(e), true);
