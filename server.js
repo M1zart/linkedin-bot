@@ -3330,13 +3330,13 @@ async function publishToThreads(text, replyToId) {
 
 // ── X (Twitter): зеркало Threads. Каждый опубликованный в Threads пост уходит и в X ──
 // Нужны переменные Railway: X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET (приложение X с правом Read and Write, ключи пользователя @аккаунта).
-// X_MIRROR=off выключает зеркало. Лимит поста 280 по правилам X: ссылка считается как 23 символа, кириллица как 1.
+// Зеркало выключено по умолчанию, включается только X_MIRROR=on. Лимит поста 280 по правилам X: ссылка считается как 23 символа, кириллица как 1.
 const X_KEY = process.env.X_API_KEY || '', X_SECRET = process.env.X_API_SECRET || '';
 const X_TOKEN = process.env.X_ACCESS_TOKEN || '', X_TOKEN_SECRET = process.env.X_ACCESS_TOKEN_SECRET || '';
 const X_API = 'https://api.x.com/2';
 const X_MAX = 280;
 const xConfigured = () => !!(X_KEY && X_SECRET && X_TOKEN && X_TOKEN_SECRET);
-const xMirrorOn = () => xConfigured() && process.env.X_MIRROR !== 'off';
+const xMirrorOn = () => xConfigured() && process.env.X_MIRROR === 'on';   // по умолчанию выключено: посты из Threads в X не уходят
 
 function xLength(text) {
   let n = 0;
@@ -5885,7 +5885,7 @@ async function buildStatsReport(days = STATS_REPORT_DAYS) {
     else if (reach && viewsRatio != null && viewsRatio >= 1.2 && reach.ratio >= 1.2) lines.push('Рост не только от числа постов: охват на пост ' + pct(reach.ratio) + '.');
     else if (reach && viewsRatio != null && viewsRatio <= 0.8 && reach.ratio <= 0.8) lines.push('Просмотры и охват на пост снизились: ' + pct(viewsRatio) + ' и ' + pct(reach.ratio) + '.');
     if (th.best && th.best.views > 0) lines.push('Лучший пост: «' + esc(String(th.best.text || '').replace(/\s+/g, ' ').slice(0, 60)) + '», ' + num(th.best.views) + ' просм.');
-    if (xConfigured() && xp.length < th.postsCount) errs.push('X: в зеркале ' + xp.length + ' из ' + th.postsCount);
+    if (xMirrorOn() && xp.length < th.postsCount) errs.push('X: в зеркале ' + xp.length + ' из ' + th.postsCount);
   } else {
     lines.push('н/д');
     errs.push(th.needPerm ? 'Threads: нет доступа к статистике (право threads_manage_insights, токен в Railway)' : 'Threads: ' + String(th.error || 'неизвестная ошибка').slice(0, 150));
