@@ -3416,7 +3416,7 @@ async function mirrorToX(row) {
   return '𝕏 ' + res.link;
 }
 
-async function tCreate(text, iso, owner, meta) {
+async function tCreate(text, iso, owner, meta, extra) {
   const page = await notionReq('POST', '/v1/pages', {
     parent: { type: 'data_source_id', data_source_id: NOTION_SCHEDULE_DS_ID },
     properties: {
@@ -3428,7 +3428,8 @@ async function tCreate(text, iso, owner, meta) {
       ...(meta && meta.type ? { Type: { select: { name: meta.type } } } : {}),
       ...(meta && meta.goal ? { Goal: { select: { name: meta.goal } } } : {}),
       ...(meta && meta.company ? { Company: { rich_text: toRichText(meta.company) } } : {}),
-      ...(meta && meta.angle ? { Angle: { rich_text: toRichText(meta.angle) } } : {})
+      ...(meta && meta.angle ? { Angle: { rich_text: toRichText(meta.angle) } } : {}),
+      ...(extra || {})
     }
   });
   autoRubric(page.id, text);   // не ждем: очередь не должна тормозить из-за классификации
@@ -6743,6 +6744,12 @@ const viiApi = require('./vii-api').createViiApi({
   ownerId: () => (TELEGRAM_ALLOWED_USER_IDS[0] ? Number(TELEGRAM_ALLOWED_USER_IDS[0]) : null),
   thoughtUsage: () => (thought ? thought.usage() : null),
   log: (...a) => console.error(...a),
+  threads: {
+    configured: () => threadsConfigured(),
+    length: text => threadsLength(noYo(text)),
+    max: 500,
+    create: (text, iso, owner, extra) => tCreate(noYo(text), iso, owner, null, extra),
+  },
 });
 
 // Быстрая мысль (/thought): сессия в боте, расшифровка голоса и правка существующими функциями, постановка через vii-api. Callback-префикс «th:»
