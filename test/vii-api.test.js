@@ -630,3 +630,36 @@ test('части: результат отправки неизвестен: по
     assert.deepStrictEqual(JSON.parse(row.viiMeta).sent, [[1], [555]]);
   });
 });
+
+test('Threads: постановка из VII без дублей, чтение очереди, перенос и отмена', async () => {
+  const { env, deps } = makeEnv();
+  deps.threads = {
+    configured: () => true, length: t => t.length, max: 500,
+    create: async (text, iso, owner, extra) => {
+      const row = { id: crypto.randomUUID(), text, publishAt: iso, status: 't_scheduled', owner, link: null, error: '', viiKey: extra['Ключ VII'].rich_text[0].text.content, _born: Date.now() };
+      env.store.push(row); return row;
+    },
+  };
+  // свой пост из мини-приложения (без ключа VII), чужой и телеграмный в список Threads не должны смешиваться
+  env.store.push({ id: crypto.randomUUID(), text: 'из приложения', publishAt: new Date(NOW + 3600000).toISOString(), status: 't_scheduled', owner: 111 });
+  env.store.push({ id: crypto.randomUUID(), text: 'чужой', publishAt: new Date(NOW + 3600000).toISOString(), status: 't_scheduled', owner: 222 });
+  env.store.push({ id: crypto.randomUUID(), text: 'телеграм', publishAt: new Date(NOW + 3600000).toISOString(), status: 'scheduled', owner: 111 });
+  const api = createViiApi(deps);
+  await withServer(api, async call => {
+    const b = { key: 'vii:threads:0000aaaa', text: 'Пост из VII', when: new Date(NOW + 7200000).toISOString() };
+    const a = await call('POST', '/api/vii/threads-schedule', b);
+    const again = await call('POST', '/api/vii/threads-schedule', b);
+    assert.strictEqual(a.status, 200);
+    assert.strictEqual(again.json.id, a.json.id);
+    assert.strictEqual(again.json.duplicate, true);
+    const list = (await call('GET', '/api/vii/threads')).json.items;
+    assert.deepStrictEqual(list.map(i => [i.text, i.status, i.vii]).sort(), [['Пост из VII', 'scheduled', true], ['из приложения', 'scheduled', false]]);
+    const later = new Date(NOW + 9000000).toISOString();
+    assert.strictEqual((await call('POST', '/api/vii/threads-action', { id: a.json.id, action: 'reschedule', when: later })).status, 200);
+    assert.strictEqual(env.store.find(r => r.id === a.json.id).publishAt, later);
+    assert.strictEqual((await call('POST', '/api/vii/threads-action', { id: a.json.id, action: 'cancel' })).status, 200);
+    assert.strictEqual((await call('POST', '/api/vii/threads-action', { id: a.json.id, action: 'cancel' })).status, 409);
+    assert.strictEqual((await call('POST', '/api/vii/threads-schedule', { ...b, text: 'x'.repeat(501), key: 'vii:threads:0000bbbb' })).status, 400);
+    assert.strictEqual((await call('GET', '/api/vii/threads', null, 'wrong')).status, 403);
+  });
+});

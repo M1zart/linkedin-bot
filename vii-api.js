@@ -372,6 +372,75 @@ function createViiApi(deps) {
     return { ok: true, text: String(r.text).trim(), mode, usage: r.usage || null };
   }
 
+  // ── Threads: та же база расписания (статусы t_*), публикует тот же threadsTick ──
+  const TH_STATUSES = ['t_scheduled', 't_publishing', 't_published', 't_failed', 't_missed', 't_cancelled'];
+  const TH_DAYS = 14;
+  const threads = () => {
+    if (!d.threads) throw d.httpError(503, 'Threads в Post Bot не подключен');
+    return d.threads;
+  };
+  const thView = row => ({
+    id: row.id, text: row.text, status: String(row.status).replace(/^t_/, ''), publishAt: row.publishAt,
+    link: row.link || null, error: row.error || '', vii: !!row.viiKey,
+  });
+  const thTime = when => {
+    if (when === 'now') return new Date(now()).toISOString();
+    const ms = Date.parse(String(when || ''));
+    if (!Number.isFinite(ms)) throw d.httpError(400, 'Время в формате ISO или now');
+    if (ms < now() - 60 * 1000) throw d.httpError(400, 'Время уже прошло');
+    return new Date(ms).toISOString();
+  };
+
+  async function threadsQueue() {
+    threads();
+    const since = new Date(now() - TH_DAYS * 24 * 3600 * 1000).toISOString();
+    const rows = await d.schedQuery({ and: [
+      { property: 'Publish At', date: { on_or_after: since } },
+      { or: TH_STATUSES.map(s => d.statusIs(s)) },
+    ] }, 100);
+    return { ok: true, items: rows.filter(r => String(r.owner) === String(d.ownerId())).map(thView) };
+  }
+
+  async function threadsSchedule(body) {
+    const t = threads();
+    const key = String(body.key || '');
+    if (!KEY_RE.test(key)) throw d.httpError(400, 'Ключ постановки: 8-120 знаков, буквы, цифры и : _ . -');
+    const text = String(body.text || '').trim();
+    if (!text) throw d.httpError(400, 'Пустой текст');
+    const len = t.length(text);
+    if (len > t.max) throw d.httpError(400, `Пост для Threads длиннее предела: ${len} из ${t.max}`);
+    const iso = thTime(body.when);
+    return locked(async () => {
+      if (!t.configured()) throw d.httpError(503, 'Threads не настроен: задай THREADS_ACCESS_TOKEN в переменных Railway');
+      await ensureProps();
+      gc();
+      const seen = recent.get(key);
+      const known = seen ? await d.schedGet(seen.value.id) : await findByKey(key);
+      // повтор того же запроса второй записи не создает; отмененную можно поставить заново
+      if (known && known.status !== 't_cancelled') return { ok: true, duplicate: true, id: known.id };
+      const owner = d.ownerId();
+      if (!owner) throw d.httpError(503, 'Нет TELEGRAM_ALLOWED_USER_IDS: некому быть владельцем записи');
+      const row = await t.create(text, iso, owner, { 'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] } });
+      recent.set(key, { at: now(), value: { id: row.id } });
+      return { ok: true, id: row.id };
+    });
+  }
+
+  async function threadsAction(body) {
+    threads();
+    const id = String(body.id || '');
+    if (!/^[0-9a-f-]{32,40}$/i.test(id)) throw d.httpError(400, 'Некорректный id');
+    if (!['cancel', 'reschedule'].includes(body.action)) throw d.httpError(400, 'Неизвестное действие');
+    let row;
+    try { row = await d.schedGet(id); } catch { throw d.httpError(404, 'Пост не найден или очередь недоступна'); }
+    if (String(row.owner) !== String(d.ownerId())) throw d.httpError(403, 'Запись принадлежит не владельцу канала');
+    if (!['t_scheduled', 't_missed', 't_failed'].includes(row.status)) throw d.httpError(409, `Пост уже не в очереди: ${String(row.status).replace(/^t_/, '')}`);
+    if (d.schedInFlight.has(row.id)) throw d.httpError(409, 'Пост публикуется прямо сейчас');
+    if (body.action === 'cancel') await d.schedUpdate(row.id, { status: 't_cancelled' });
+    else await d.schedUpdate(row.id, { publishAt: thTime(body.when), status: 't_scheduled', error: '' });
+    return { ok: true, id: row.id };
+  }
+
   // ── HTTP ──
   function route(req, res) {
     const url = req.url.split('?')[0];
@@ -388,6 +457,9 @@ function createViiApi(deps) {
       'POST /api/vii/plan-apply': planApply,
       'GET /api/vii/queue': () => queue(),
       'POST /api/vii/queue-action': queueAction,
+      'GET /api/vii/threads': () => threadsQueue(),
+      'POST /api/vii/threads-schedule': threadsSchedule,
+      'POST /api/vii/threads-action': threadsAction,
       'GET /api/vii/thought-usage': () => ({ ok: true, ...(typeof d.thoughtUsage === 'function' ? d.thoughtUsage() : {}) }),
     };
     const h = handlers[req.method + ' ' + url];
