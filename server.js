@@ -59,6 +59,9 @@ const rubricsLib = require('./rubrics');
 // Защита маршрутов: проверка Telegram и список разрешённых ID на всех AI-маршрутах и записи в Notion, потолки размера и частоты,
 // фильтр кейсов Career Cases для образцов стиля (security.js).
 const security = require('./security');
+const { createLeadRoute } = require('./lead');
+// Форма на сайте: заявка приходит первому разрешенному пользователю (или в LEAD_CHAT_ID)
+const leadRoute = createLeadRoute({ send: (m, p) => tgApi(m, p), chatId: (process.env.LEAD_CHAT_ID || '').trim() || TELEGRAM_ALLOWED_USER_IDS[0] });
 const apiLimiter = security.createRateLimiter();
 const API_BODY_LIMIT = security.API_BODY_LIMIT;
 // Справочник рубрик Telegram берётся из VII. Без VII_RUBRICS_URL и VII_RUBRICS_TOKEN бот работает со встроенным снимком, как раньше.
@@ -872,6 +875,9 @@ const server = http.createServer(async (req, res) => {
   if (voiceApiRoute(req, res)) return;
   if (viiApi.route(req, res)) return;
   if (voiceRoute(req, res)) return;
+
+  // ── Форма заявки с сайта ──
+  if (leadRoute(req, res)) return;
 
   // ── Threads: генерация, очередь, действия ──
   if (threadsRoute(req, res)) return;
