@@ -274,7 +274,7 @@ function createViiApi(deps) {
     const rows = await d.schedQuery({ or: [d.statusIs('scheduled'), d.statusIs('publishing'), d.statusIs('failed'), d.statusIs('missed'), d.statusIs('published')] }, 100);
     const items = rows
       .filter(x => x.status === 'scheduled' || x.status === 'publishing' || (x.publishAt && Date.parse(x.publishAt) >= cutoff))
-      .map(x => view(x, { text: x.text, askButton: x.askButton, hasImage: !!x.imageUrl, type: x.type || null }));
+      .map(x => view(x, { text: x.text, askButton: x.askButton, hasImage: !!x.imageUrl, imageUrl: x.imageUrl || null, type: x.type || null }));
     return { ok: true, rules: rules(), items };
   }
 
