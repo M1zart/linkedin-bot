@@ -383,7 +383,7 @@ function createArchivePicker(deps) {
     const cmd = msg.text.trim().split(/\s|@/)[0].toLowerCase();
     if (cmd === '/suggest') { await suggest(msg.chat.id); return true; }
     if (cmd === '/status') {
-      await botSend(msg.chat.id, `Подборка из архива: ${MONTH_DAY}-го числа каждого месяца в ${WEEKLY_TIME} (${TIME_ZONE}), за прошлый месяц.\nРежим: ${DRY_RUN ? 'DRY_RUN, в канал не публикуется' : 'боевой, публикация после подтверждения'}.\nКанал: ${ARCHIVE_CHANNEL}. Повтор не раньше чем через ${REPEAT_COOLDOWN_DAYS} дн.\nПоследняя публикация: ${lastPublishedAt ? formatDateRu(lastPublishedAt) : 'с запуска сервера не было'}.${lastRunError ? '\nПоследняя ошибка: ' + lastRunError : ''}`);
+      await botSend(msg.chat.id, `Подборка из архива: сама не приходит, собирается по команде /suggest за прошлый месяц.\nРежим: ${DRY_RUN ? 'DRY_RUN, в канал не публикуется' : 'боевой, публикация после подтверждения'}.\nКанал: ${ARCHIVE_CHANNEL}. Повтор не раньше чем через ${REPEAT_COOLDOWN_DAYS} дн.\nПоследняя публикация: ${lastPublishedAt ? formatDateRu(lastPublishedAt) : 'с запуска сервера не было'}.${lastRunError ? '\nПоследняя ошибка: ' + lastRunError : ''}`);
       return true;
     }
     if (session && session.awaitingLink && !msg.text.startsWith('/')) {
