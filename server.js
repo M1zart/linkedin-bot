@@ -3133,7 +3133,7 @@ async function rescheduleRow(row, newIso) {
 const cardText = row => `🕒 ${formatWarsaw(row.publishAt)} (Варшава)\n\n${shortPreview(row.text, 500)}`;
 const botSend = (chatId, text, extra = {}) => tgApi('sendMessage', { chat_id: chatId, text, ...extra });
 
-// Еженедельная подборка «Что почитать из архива» (archive-picker.js, callback-префикс «ar:», команды /suggest и /status)
+// Подборка «Что почитать из архива» (archive-picker.js, callback-префикс «ar:»): только по команде /suggest, сама не приходит
 const archivePicker = require('./archive-picker')({
   tgApi: (...a) => tgApi(...a),
   botSend: (...a) => botSend(...a),
@@ -7115,5 +7115,4 @@ Substack — профессиональный канал для практико
 server.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   startScheduling();
-  archivePicker.start();
 });
