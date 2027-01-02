@@ -25,10 +25,14 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.startsWith('https://api.notion.com')) {
     const s = load();
     const m = init.method || 'GET';
+    if (u.includes('/file_uploads')) return json({ id: 'up' });
     const body = init.body ? JSON.parse(init.body) : null;
     if (/\/query$/.test(u)) return json({ results: Object.values(s.pages).filter(p => matches(p, body.filter)) });
     if (/\/v1\/pages$/.test(u) && m === 'POST') {
       const id = ('0'.repeat(31) + (Object.keys(s.pages).length + 1)).slice(-32);
+      // Загруженные файлы настоящий Notion отдает обратно ссылками
+      const pic = body.properties['Картинка'];
+      if (pic) pic.files = pic.files.map((x, i) => ({ name: x.name, type: 'file', file: { url: `https://mockfiles.test/${i}.jpg` } }));
       s.pages[id] = { id, properties: body.properties, parent: body.parent, created_time: new Date().toISOString(), last_edited_time: new Date().toISOString() };
       save(s); return json(s.pages[id]);
     }
@@ -41,9 +45,15 @@ globalThis.fetch = async (url, init = {}) => {
     }
     return json({ results: [] });
   }
+  if (u.startsWith('https://mockfiles.test/')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
   if (u.startsWith('https://api.telegram.org')) {
     const method = u.split('/').pop();
     const body = init.body && typeof init.body === 'string' ? JSON.parse(init.body) : {};
+    if (method === 'sendMediaGroup') {
+      const s = load(); const media = JSON.parse(init.body.get('media')); s.tg = s.tg || [];
+      const out = media.map(x => { s.nextId = (s.nextId || 1000) + 1; s.tg.push({ id: s.nextId, text: x.caption || null, album: media.length }); return { message_id: s.nextId }; });
+      save(s); return json({ ok: true, result: out });
+    }
     if (!['sendMessage', 'sendPhoto'].includes(method)) return json({ ok: true, result: {} });
     const s = load();
     if (String(body.chat_id) !== String(process.env.TELEGRAM_CHANNEL_ID)) { s.tgOwner = (s.tgOwner || 0) + 1; save(s); return json({ ok: true, result: { message_id: 1 } }); }

@@ -9,7 +9,7 @@ const postParts = require('./post-parts');
 
 const KEY_RE = /^[A-Za-z0-9:_.\-]{8,120}$/;
 const KINDS = ['news', 'thought', 'author', 'other'];
-const BODY_LIMIT = 6 * 1024 * 1024; // картинка до 4 МБ в base64 плюс текст
+const BODY_LIMIT = 30 * 1024 * 1024; // альбом до 10 фото в base64 плюс текст
 const RECENT_TTL_MS = 10 * 60 * 1000;
 const RESERVE_TTL_MS = 3 * 60 * 1000;
 
@@ -156,7 +156,7 @@ function createViiApi(deps) {
           'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] },
           'Данные VII': { rich_text: [{ type: 'text', text: { content: JSON.stringify({ kind, auto: when === 'auto' || body.auto === true, h: hash }) } }] },
         };
-        const row = await d.schedCreate(text, new Date(ms).toISOString(), owner, body.askButton === true, body.imageDataUrl || null, extraProps);
+        const row = await d.schedCreate(text, new Date(ms).toISOString(), owner, body.askButton === true, body.imageDataUrls || body.imageDataUrl || null, extraProps);
         reserved.push({ ms, at: now() });
         recent.set(key, { row, at: now() });
         return { row, duplicate: false, conflicts, immediate: when === 'now' };
