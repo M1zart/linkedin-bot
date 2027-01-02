@@ -44,3 +44,11 @@ test('Threads: с картинкой контейнер IMAGE по адресу 
   const made = seen.filter(x => x.path === '/u/threads').map(x => [x.params.media_type, x.params.image_url || null]);
   assert.deepStrictEqual(made, [['IMAGE', 'https://host/tmp-img/a.jpg'], ['TEXT', null]]);
 });
+
+test('свои кнопки из VII: по одной в ряд; галочка «вопрос» работает по-прежнему', () => {
+  const code = src.slice(src.indexOf('function askMarkup('), src.indexOf('// Картинка для длинного поста'));
+  const markup = new Function('ASK_BUTTON_TEXT', 'ASK_BUTTON_URL', 'BOOK_BUTTON_URL', 'BOOK_BUTTON_TEXT', code + 'return askMarkup;')('Спросить', 'https://a', '', 'Книга');
+  assert.deepStrictEqual(markup([{ text: 'Книга', url: 'https://b' }, { text: 'Калькулятор', url: 'https://c' }]).inline_keyboard,
+    [[{ text: 'Книга', url: 'https://b' }], [{ text: 'Калькулятор', url: 'https://c' }]]);
+  assert.deepStrictEqual(markup(true).inline_keyboard, [[{ text: 'Спросить', url: 'https://a' }]]);
+});

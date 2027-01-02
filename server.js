@@ -2536,7 +2536,9 @@ function channelLink(messageId) {
 }
 
 // Inline-кнопка «Задать вопрос» под постом канала (только если включена галочкой)
-function askMarkup() {
+function askMarkup(ask) {
+  // Свои кнопки из VII («Мои ссылки»): по одной в ряд
+  if (Array.isArray(ask)) return { inline_keyboard: ask.map(b => [{ text: b.text, url: b.url }]) };
   const rows = [[{ text: ASK_BUTTON_TEXT, url: ASK_BUTTON_URL }]];
   if (BOOK_BUTTON_URL) rows.push([{ text: BOOK_BUTTON_TEXT, url: BOOK_BUTTON_URL }]);
   return { inline_keyboard: rows };
@@ -2554,7 +2556,7 @@ function hostTmpImage(photo) {
   return `${base}/tmp-img/${token}.${photo.ext}`;
 }
 async function sendTextToChannel(text, askButton = false, previewUrl = null) {
-  const extra = askButton ? { reply_markup: askMarkup() } : {};
+  const extra = askButton ? { reply_markup: askMarkup(askButton) } : {};
   if (previewUrl) extra.link_preview_options = { url: previewUrl, show_above_text: true, prefer_large_media: true };
   try {
     return await tgApi('sendMessage', { chat_id: TELEGRAM_CHANNEL_ID, text: toTelegramHtml(text), parse_mode: 'HTML', ...extra });
@@ -2594,7 +2596,7 @@ async function sendPhotoToChannel(photo, captionText, askButton = false) {
   const build = (caption, withHtml) => {
     const f = new FormData();
     f.append('chat_id', TELEGRAM_CHANNEL_ID);
-    if (askButton) f.append('reply_markup', JSON.stringify(askMarkup()));
+    if (askButton) f.append('reply_markup', JSON.stringify(askMarkup(askButton)));
     f.append('photo', new Blob([photo.buf], { type: photo.mime }), `cover.${photo.ext}`);
     if (caption) {
       f.append('caption', caption);
@@ -2698,7 +2700,7 @@ async function publishToChannel(text, imageDataUrl, askButton = false, opts = {}
   }
   try {
     // Кнопка вешается на последнее сообщение: на фото, если текст в подписи, иначе на текст
-    if (photo) ids.push((await sendPhotoToChannel(photo, captionFits ? text : null, askButton && captionFits)).message_id);
+    if (photo) ids.push((await sendPhotoToChannel(photo, captionFits ? text : null, captionFits ? askButton : false)).message_id);
     if (!captionFits) ids.push((await sendTextToChannel(text, askButton)).message_id);
   } catch (e) {
     const msg = friendlyTelegramError(e.message);
@@ -3003,7 +3005,7 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
         }
         imageDataUrl = got.length > 1 ? got : got[0];
       }
-      result = await publishToChannel(row.text, imageDataUrl, row.askButton, multi
+      result = await publishToChannel(row.text, imageDataUrl, rowMeta.buttons && rowMeta.buttons.length ? rowMeta.buttons : row.askButton, multi
         ? { sent: prior.sent, photoOnly: prior.photoOnly, pending: prior.pending, onProgress: p => schedUpdate(row.id, { viiMeta: metaJson(p) }) }
         : {});
     } catch (e) {

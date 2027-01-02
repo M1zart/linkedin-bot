@@ -136,7 +136,7 @@ async function publishParts({ parts, progress, photo, askButton, sendFirst, send
     const last = i === total - 1;
     await intent(i);
     try {
-      sent.push([await sendText(parts[i], !!askButton && last)]);
+      sent.push([await sendText(parts[i], last ? askButton || false : false)]);
     } catch (e) { await failSend(e, i); }
     await confirm();
   }

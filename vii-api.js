@@ -118,6 +118,9 @@ function createViiApi(deps) {
     const when = body.when === undefined ? 'auto' : body.when;
     if (when !== 'auto' && when !== 'now' && !Number.isFinite(Date.parse(when))) throw d.httpError(400, 'when: auto, now или время в формате ISO');
     const hash = sha(text);
+    // Кнопки под постом: до 6 штук, только https. Хранятся в «Данные VII» вместе с остальными данными записи
+    const buttons = (Array.isArray(body.buttons) ? body.buttons : []).map(b => ({ text: String((b && b.text) || '').trim().slice(0, 60), url: String((b && b.url) || '').trim() }));
+    if (buttons.length > 6 || buttons.some(b => !b.text || !/^https?:\/\/\S+$/.test(b.url) || b.url.length > 200)) throw d.httpError(400, 'Кнопки: не больше 6, у каждой подпись и ссылка https');
 
     const prior = inflight.get(key);
     if (prior) { const r = await prior; return { ...r, duplicate: true }; }
@@ -154,7 +157,7 @@ function createViiApi(deps) {
         if (!owner) throw d.httpError(503, 'Нет TELEGRAM_ALLOWED_USER_IDS: некому быть владельцем записи');
         const extraProps = {
           'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] },
-          'Данные VII': { rich_text: [{ type: 'text', text: { content: JSON.stringify({ kind, auto: when === 'auto' || body.auto === true, h: hash }) } }] },
+          'Данные VII': { rich_text: [{ type: 'text', text: { content: JSON.stringify({ kind, auto: when === 'auto' || body.auto === true, h: hash, ...(buttons.length ? { buttons } : {}) }) } }] },
         };
         const row = await d.schedCreate(text, new Date(ms).toISOString(), owner, body.askButton === true, body.imageDataUrls || body.imageDataUrl || null, extraProps);
         reserved.push({ ms, at: now() });
