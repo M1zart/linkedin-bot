@@ -420,7 +420,7 @@ function createViiApi(deps) {
       if (known && known.status !== 't_cancelled') return { ok: true, duplicate: true, id: known.id };
       const owner = d.ownerId();
       if (!owner) throw d.httpError(503, 'Нет TELEGRAM_ALLOWED_USER_IDS: некому быть владельцем записи');
-      const row = await t.create(text, iso, owner, { 'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] } });
+      const row = await t.create(text, iso, owner, { 'Ключ VII': { rich_text: [{ type: 'text', text: { content: key } }] } }, body.imageDataUrl || null);
       recent.set(key, { at: now(), value: { id: row.id } });
       return { ok: true, id: row.id };
     });

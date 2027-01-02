@@ -32,3 +32,15 @@ test('одна картинка по-прежнему обычным фото, �
   assert.strictEqual(calls[0].method, 'sendPhoto');
   assert.throws(() => f.parsePhotos(Array(11).fill(IMG)), /Не больше 10/);
 });
+
+test('Threads: с картинкой контейнер IMAGE по адресу картинки, без нее по-прежнему TEXT', async () => {
+  const seen = [];
+  const code = src.slice(src.indexOf('async function publishToThreads'), src.indexOf('// ── X (Twitter)'));
+  const threadsReq = async (method, path, params) => { seen.push({ path, params }); return path.endsWith('/threads') ? { id: 'c1' } : { id: 'p1', permalink: 'https://x' }; };
+  const publish = new Function('threadsConfigured', 'httpError', 'threadsLength', 'THREADS_MAX', 'threadsUserId', 'threadsReq', 'tSleep', 'scrubToken', code + 'return publishToThreads;')(
+    () => true, (s, m) => new Error(m), t => t.length, 500, async () => 'u', threadsReq, async () => {}, x => x);
+  await publish('Пост', undefined, 'https://host/tmp-img/a.jpg');
+  await publish('Пост');
+  const made = seen.filter(x => x.path === '/u/threads').map(x => [x.params.media_type, x.params.image_url || null]);
+  assert.deepStrictEqual(made, [['IMAGE', 'https://host/tmp-img/a.jpg'], ['TEXT', null]]);
+});

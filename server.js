@@ -3346,7 +3346,7 @@ async function threadsUserId() {
   return threadsUserIdCache;
 }
 
-async function publishToThreads(text, replyToId) {
+async function publishToThreads(text, replyToId, imageUrl = null) {
   if (!threadsConfigured()) throw httpError(503, 'Threads не настроен: задай THREADS_ACCESS_TOKEN в переменных Railway');
   if (!String(text || '').trim()) throw httpError(400, 'Пустой текст поста');
   const len = threadsLength(text);
@@ -3355,21 +3355,22 @@ async function publishToThreads(text, replyToId) {
   // Ссылка на канал в конце поста: убираем из текста и отдаем как link_attachment, Threads рисует аккуратную карточку-гиперссылку.
   // Если Threads карточку не принял, публикуем как раньше, со ссылкой в тексте.
   let body = text, attach = '';
-  if (!replyToId) {
+  if (!replyToId && !imageUrl) {      // с картинкой карточки ссылки нет: ссылка остается в тексте
     const m = String(text).match(/\n*\s*(https?:\/\/t\.me\/(?:\+[\w-]+|[A-Za-z0-9_]+\/\d+))\s*$/);
     if (m) { attach = m[1]; body = String(text).slice(0, m.index).trim(); }
   }
   let container;
   try {
-    container = await threadsReq('POST', `/${uid}/threads`, { media_type: 'TEXT', text: body, ...(attach ? { link_attachment: attach } : {}), ...(replyToId ? { reply_to_id: replyToId } : {}) });
+    const kind = imageUrl ? { media_type: 'IMAGE', image_url: imageUrl } : { media_type: 'TEXT' };
+    container = await threadsReq('POST', `/${uid}/threads`, { ...kind, text: body, ...(attach ? { link_attachment: attach } : {}), ...(replyToId ? { reply_to_id: replyToId } : {}) });
   } catch (e) {
     if (!attach) throw e;
     console.error('threads: link_attachment не принят, публикую со ссылкой в тексте:', scrubToken(e.message));
     container = await threadsReq('POST', `/${uid}/threads`, { media_type: 'TEXT', text, ...(replyToId ? { reply_to_id: replyToId } : {}) });
   }
   let pub = null, lastErr = null;
-  for (let i = 0; i < 4 && !pub; i++) {
-    await tSleep(i === 0 ? 4000 : 8000);   // контейнеру нужно время; для текста обычно хватает пары секунд
+  for (let i = 0; i < (imageUrl ? 7 : 4) && !pub; i++) {
+    await tSleep(i === 0 ? 4000 : 8000);   // контейнеру нужно время; для текста обычно хватает пары секунд, картинке дольше
     try { pub = await threadsReq('POST', `/${uid}/threads_publish`, { creation_id: container.id }); }
     catch (e) { lastErr = e; }
   }
@@ -3467,12 +3468,25 @@ async function mirrorToX(row) {
   return '𝕏 ' + res.link;
 }
 
-async function tCreate(text, iso, owner, meta, extra) {
+async function tCreate(text, iso, owner, meta, extra, imageDataUrl = null) {
+  let picture = null;
+  if (imageDataUrl) {
+    const img = parseImageDataUrl(imageDataUrl);
+    try {
+      await schedEnsureImageProp();
+      const up = await notionUploadImage(img);
+      picture = { files: [{ name: up.name, type: 'file_upload', file_upload: { id: up.id } }] };
+    } catch (e) {
+      if (e.httpStatus) throw e;
+      throw httpError(502, 'Картинку не удалось сохранить в очереди, пост не запланирован: ' + scrubToken(e.message));
+    }
+  }
   const page = await notionReq('POST', '/v1/pages', {
     parent: { type: 'data_source_id', data_source_id: NOTION_SCHEDULE_DS_ID },
     properties: {
       Name: { title: [{ type: 'text', text: { content: '🧵 ' + (shortPreview(text, 70) || 'Threads') } }] },
       Text: { rich_text: toRichText(text) },
+      ...(picture ? { 'Картинка': picture } : {}),
       'Publish At': { date: { start: iso } },
       Status: { select: { name: TS.scheduled } },
       Owner: { number: owner },
@@ -3501,7 +3515,17 @@ async function runThreadsPost(row, { checkStale = true, notify = true } = {}) {
     await schedUpdate(row.id, { status: TS.publishing });
     let result;
     try {
-      result = await publishToThreads(row.text);
+      let imageUrl = null;
+      if (row.imageUrl) {
+        // Threads забирает картинку по публичному адресу, а ссылка Notion живет около часа: качаем и отдаем со своего адреса
+        const r = await fetch(row.imageUrl);
+        if (!r.ok) throw new Error(`Не удалось достать картинку из очереди (HTTP ${r.status}). Пост не опубликован`);
+        const buf = Buffer.from(await r.arrayBuffer());
+        const isPng = buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50;
+        imageUrl = hostTmpImage({ buf, mime: isPng ? 'image/png' : 'image/jpeg', ext: isPng ? 'png' : 'jpg' });
+        if (!imageUrl) throw new Error('У сервера нет публичного адреса для картинки (PUBLIC_URL). Пост не опубликован');
+      }
+      result = await publishToThreads(row.text, undefined, imageUrl);
     } catch (e) {
       const msg = scrubToken(e.message);
       await schedUpdate(row.id, { status: TS.failed, error: msg }).catch(() => {});
@@ -6799,7 +6823,7 @@ const viiApi = require('./vii-api').createViiApi({
     configured: () => threadsConfigured(),
     length: text => threadsLength(noYo(text)),
     max: 500,
-    create: (text, iso, owner, extra) => tCreate(noYo(text), iso, owner, null, extra),
+    create: (text, iso, owner, extra, image) => tCreate(noYo(text), iso, owner, null, extra, image),
   },
 });
 
