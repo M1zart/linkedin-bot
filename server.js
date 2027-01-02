@@ -2567,7 +2567,30 @@ async function sendTextToChannel(text, askButton = false, previewUrl = null) {
   }
 }
 
+// Альбом (2-10 фото одним постом). Подпись идет к первому фото. Кнопку под альбомом Telegram не поддерживает.
+async function sendAlbumToChannel(photos, captionText) {
+  const build = (caption, withHtml) => {
+    const f = new FormData();
+    f.append('chat_id', TELEGRAM_CHANNEL_ID);
+    f.append('media', JSON.stringify(photos.map((p, i) => ({
+      type: 'photo', media: `attach://p${i}`,
+      ...(i === 0 && caption ? { caption, ...(withHtml ? { parse_mode: 'HTML' } : {}) } : {})
+    }))));
+    photos.forEach((p, i) => f.append(`p${i}`, new Blob([p.buf], { type: p.mime }), `photo${i + 1}.${p.ext}`));
+    return f;
+  };
+  let sent;
+  try {
+    sent = await tgApi('sendMediaGroup', build(captionText ? toTelegramHtml(captionText) : null, true), true);
+  } catch (e) {
+    if (!captionText || !/can't parse entities/i.test(e.message)) throw e;
+    sent = await tgApi('sendMediaGroup', build(stripPostMarkup(captionText), false), true);
+  }
+  return sent[0];
+}
+
 async function sendPhotoToChannel(photo, captionText, askButton = false) {
+  if (Array.isArray(photo)) return sendAlbumToChannel(photo, captionText);
   const build = (caption, withHtml) => {
     const f = new FormData();
     f.append('chat_id', TELEGRAM_CHANNEL_ID);
@@ -2605,12 +2628,22 @@ function parseImageDataUrl(imageDataUrl) {
   return { buf, mime: `image/${m[1]}`, ext: m[1] === 'jpeg' ? 'jpg' : 'png' };
 }
 
+// Одна картинка остается объектом (все прежние пути без изменений), несколько превращаются в массив и уходят альбомом
+const MAX_ALBUM = 10;
+function parsePhotos(value) {
+  const list = (Array.isArray(value) ? value : [value]).filter(Boolean);
+  if (!list.length) return null;
+  if (list.length > MAX_ALBUM) throw httpError(400, `Не больше ${MAX_ALBUM} фото в одном посте`);
+  const photos = list.map(parseImageDataUrl);
+  return photos.length === 1 ? photos[0] : photos;
+}
+
 // Первая часть длинной публикации: те же правила картинки, что у обычного поста (подпись до 1024, до 4000 одним сообщением с картинкой сверху,
 // иначе фото и текст). Кнопка вопроса вешается только на последнюю часть, поэтому здесь её нет. Если фото вышло, а текст нет, ошибка несёт id вышедших сообщений.
 async function sendFirstPart(text, photo) {
   const len = visibleLength(toTelegramHtml(text));
   const captionFits = !!photo && len <= 1024;
-  const singleUrl = photo && !captionFits && len <= 4000 && process.env.TG_SINGLE_POST !== 'off' ? hostTmpImage(photo) : null;
+  const singleUrl = photo && !Array.isArray(photo) && !captionFits && len <= 4000 && process.env.TG_SINGLE_POST !== 'off' ? hostTmpImage(photo) : null;
   const ids = [];
   try {
     if (singleUrl) { ids.push((await sendTextToChannel(text, false, singleUrl)).message_id); return ids; }
@@ -2629,7 +2662,7 @@ async function sendFirstPart(text, photo) {
 async function publishPartsToChannel(parts, imageDataUrl, askButton, opts) {
   postParts.assertParts(parts, p => visibleLength(toTelegramHtml(p)), httpError);
   const progress = postParts.progressOf({ sent: opts.sent, photoOnly: opts.photoOnly, pending: opts.pending });
-  const photo = imageDataUrl && progress.sent.length === 0 ? parseImageDataUrl(imageDataUrl) : null;
+  const photo = imageDataUrl && progress.sent.length === 0 ? parsePhotos(imageDataUrl) : null;
   const textSender = async (t, ask) => {
     try { return (await sendTextToChannel(t, ask)).message_id; } catch (e) { throw Object.assign(new Error(friendlyTelegramError(e.message)), { uncertain: !e.telegramRejected }); }
   };
@@ -2649,12 +2682,12 @@ async function publishToChannel(text, imageDataUrl, askButton = false, opts = {}
   const parts = postParts.splitParts(text);
   if (parts.length > 1) return publishPartsToChannel(parts, imageDataUrl, askButton, opts);
 
-  const photo = imageDataUrl ? parseImageDataUrl(imageDataUrl) : null;
+  const photo = imageDataUrl ? parsePhotos(imageDataUrl) : null;
 
   const captionFits = !!photo && len <= 1024;
   const ids = [];
   // Длинный текст с картинкой: одним сообщением, картинка сверху. Если публичного адреса нет или выключено TG_SINGLE_POST=off, как раньше: фото отдельно, текст отдельно
-  const singleUrl = photo && !captionFits && len <= 4000 && process.env.TG_SINGLE_POST !== 'off' ? hostTmpImage(photo) : null;
+  const singleUrl = photo && !Array.isArray(photo) && !captionFits && len <= 4000 && process.env.TG_SINGLE_POST !== 'off' ? hostTmpImage(photo) : null;
   if (singleUrl) {
     try {
       ids.push((await sendTextToChannel(text, askButton, singleUrl)).message_id);
@@ -2802,6 +2835,7 @@ function pageToRow(p) {
     // Старые посты без свойства «Кнопка вопроса» читаются как false
     askButton: !!(pr['Кнопка вопроса'] && pr['Кнопка вопроса'].checkbox === true),
     imageUrl: (() => { const f = pr['Картинка'] && pr['Картинка'].files && pr['Картинка'].files[0]; return f ? ((f.file && f.file.url) || (f.external && f.external.url) || null) : null; })(),
+    imageUrls: ((pr['Картинка'] && pr['Картинка'].files) || []).map(f => (f.file && f.file.url) || (f.external && f.external.url)).filter(Boolean),
     rubric: (pr['Рубрика'] && pr['Рубрика'].select && pr['Рубрика'].select.name) || null,
     threadsId: fromRichText(pr['Threads ID'] && pr['Threads ID'].rich_text),
     mod: fromRichText(pr['Модерация'] && pr['Модерация'].rich_text),
@@ -2841,8 +2875,8 @@ function parseImageDataUrl(dataUrl) {
   if (buf.length > 4 * 1024 * 1024) throw httpError(400, 'Картинка больше 4 МБ: выбери поменьше');
   return { buf, mime: `image/${m[1]}`, ext: m[1] === 'jpeg' ? 'jpg' : 'png' };
 }
-async function notionUploadImage(img) {
-  const filename = `post-${Date.now()}.${img.ext}`;
+async function notionUploadImage(img, n = 0) {
+  const filename = `post-${Date.now()}-${n}.${img.ext}`;
   const created = await notionReq('POST', '/v1/file_uploads', { filename, content_type: img.mime });
   const form = new FormData();
   form.append('file', new Blob([img.buf], { type: img.mime }), filename);
@@ -2867,12 +2901,18 @@ async function schedCreate(text, iso, owner, askButton = false, imageDataUrl = n
   // Без галочки свойство не пишем: пост создаётся, даже если checkbox «Кнопка вопроса» в базе ещё не заведён
   if (askButton) properties['Кнопка вопроса'] = { checkbox: true };
   if (extraProps) Object.assign(properties, extraProps);
-  if (imageDataUrl) {
-    const img = parseImageDataUrl(imageDataUrl);
+  const images = (Array.isArray(imageDataUrl) ? imageDataUrl : [imageDataUrl]).filter(Boolean);
+  if (images.length > 10) throw httpError(400, 'Не больше 10 фото в одном посте');
+  if (images.length) {
+    const parsed = images.map(parseImageDataUrl);
     try {
       await schedEnsureImageProp();
-      const up = await notionUploadImage(img);
-      properties['Картинка'] = { files: [{ name: up.name, type: 'file_upload', file_upload: { id: up.id } }] };
+      const files = [];
+      for (const [i, img] of parsed.entries()) {
+        const up = await notionUploadImage(img, i);
+        files.push({ name: up.name, type: 'file_upload', file_upload: { id: up.id } });
+      }
+      properties['Картинка'] = { files };
     } catch (e) {
       if (e.httpStatus) throw e;
       throw httpError(502, 'Картинку не удалось сохранить в очереди, пост не запланирован: ' + scrubToken(e.message));
@@ -2952,11 +2992,16 @@ async function runScheduledPost(row, { checkStale = true, notify = true } = {}) 
       let imageDataUrl = null;
       if (row.imageUrl && (!multi || prior.sent.length === 0)) {
         // Ссылка на файл в Notion живет около часа, поэтому качаем картинку прямо перед публикацией
-        const r = await fetch(row.imageUrl);
-        if (!r.ok) throw new Error(`Не удалось достать картинку из очереди (HTTP ${r.status}). Пост не опубликован`);
-        const buf = Buffer.from(await r.arrayBuffer());
-        const isPng = buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50;
-        imageDataUrl = `data:image/${isPng ? 'png' : 'jpeg'};base64,${buf.toString('base64')}`;
+        const urls = row.imageUrls && row.imageUrls.length ? row.imageUrls : [row.imageUrl];
+        const got = [];
+        for (const url of urls) {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error(`Не удалось достать картинку из очереди (HTTP ${r.status}). Пост не опубликован`);
+          const buf = Buffer.from(await r.arrayBuffer());
+          const isPng = buf.length > 4 && buf[0] === 0x89 && buf[1] === 0x50;
+          got.push(`data:image/${isPng ? 'png' : 'jpeg'};base64,${buf.toString('base64')}`);
+        }
+        imageDataUrl = got.length > 1 ? got : got[0];
       }
       result = await publishToChannel(row.text, imageDataUrl, row.askButton, multi
         ? { sent: prior.sent, photoOnly: prior.photoOnly, pending: prior.pending, onProgress: p => schedUpdate(row.id, { viiMeta: metaJson(p) }) }

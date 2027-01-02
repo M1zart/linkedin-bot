@@ -125,3 +125,15 @@ test('сервер убит посреди отправки: метка «в п�
     assert.deepStrictEqual(channel(f), ['Первая часть', 'Вторая часть'], 'после перезапуска ничего не отправлено повторно');
   } finally { srv.stop(); }
 });
+
+test('альбом: шесть фото сохраняются в очереди и уходят в канал одним постом с подписью', async () => {
+  const f = newState(); const srv = await start(f);
+  try {
+    const img = 'data:image/jpeg;base64,/9j/2Q==';
+    const r = await schedule(srv, { key: 'vii-author-9-album-s', text: 'Подпись альбома', imageDataUrl: img, imageDataUrls: Array(6).fill(img) });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.json));
+    assert.strictEqual(status(f), 'published');
+    assert.deepStrictEqual(channel(f), ['Подпись альбома', null, null, null, null, null]);
+    assert.strictEqual(readState(f).tg[0].album, 6);
+  } finally { srv.stop(); }
+});
